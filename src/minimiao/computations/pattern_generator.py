@@ -124,6 +124,52 @@ def generate_diag_grid_binary_phase(size=(2048, 1536), period=28, shift=(0, 0), 
     return np.where(field(xx, yy) > thr, value, 0).astype(typ)
 
 
+def generate_focal_binary_phase(size=(2048, 1536), period=24, ka=(1, 1), kb=(1, 5), shift=(0, 0),
+                                duty=0.5, offset=(0.37, 0.21), value=255, typ=np.uint8):
+    """
+    Binary 0/pi pattern whose +-1 orders are +-ka and +-kb (cycles per `period`).
+    Four beams of one polarization -> focal array. For ka=(1,1), kb=(1,5), period=24
+    there is one focus per zero of the crossed-sine pattern.
+    shift=(tx, ty): integer pixel translation (exact).
+    """
+    tx, ty = shift
+    def field(xx, yy):
+        x, y = xx - tx + offset[0], yy - ty + offset[1]
+        return (np.cos(2*np.pi*(ka[0]*x + ka[1]*y)/period) +
+                np.cos(2*np.pi*(kb[0]*x + kb[1]*y)/period))
+    yy, xx = np.mgrid[:period, :period]                 # one period cell sets the threshold
+    thr = np.quantile(field(xx + tx, yy + ty), 1 - duty)
+    width, height = size
+    yy, xx = np.mgrid[:height, :width]
+    return np.where(field(xx, yy) > thr, value, 0).astype(typ)
+
+
+def generate_dual_focal_binary_phase(size=(2048, 1536), period=24, shift=(0, 0), duty=0.5, value=255, typ=np.uint8):
+    """
+    Two orthogonally polarized focal arrays that overlap on the zeros of the crossed-sine pattern.
+    Pol A beams (+,+)/(-,-) quadrants: ka=(1,1), kb=(1,5)   -> foci elongated along x
+    Pol B beams (-,+)/(+,-) quadrants: ka=(-1,1), kb=(-5,1) -> foci elongated along y (A rotated by 90 deg)
+    (k in cycles per `period`). Binary 0/pi pattern = sign of the weighted cosine sum.
+    shift=(tx, ty): integer pixel translation, applied to both groups; same (tx, ty) as the sine series.
+    """
+    groups = [((1, 1),  (1, 7), (0.6605, 0.9315), 0.909),
+              ((1, 5),  (1, 7), (0.6605, 0.9315), 0.960),
+              ((-1, 1), (0, 7), (0.2072, 0.6301), 0.926),
+              ((-5, 1), (0, 7), (0.2072, 0.6301), 1.024)]       # (k, group translation, sub-pixel offset, weight)
+    tx, ty = shift
+    def field(xx, yy):
+        f = 0
+        for (kx, ky), (gx, gy), (ox, oy), w in groups:
+            x, y = xx - tx - gx + ox, yy - ty - gy + oy
+            f = f + w * np.cos(2*np.pi*(kx*x + ky*y)/period)
+        return f
+    yy, xx = np.mgrid[:period, :period]                         # one period cell sets the threshold
+    thr = np.quantile(field(xx + tx, yy + ty), 1 - duty)
+    width, height = size
+    yy, xx = np.mgrid[:height, :width]
+    return np.where(field(xx, yy) > thr, value, 0).astype(typ)
+
+
 def generate_tilted_binary_phase(size=(2048, 1536), vec=(7, 4), period=12, step=0, nsteps=3,
                                  duty=0.5, value=255, typ=np.uint8):
     a, b = vec
