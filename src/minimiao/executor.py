@@ -254,13 +254,12 @@ class CommandExecutor(QObject):
         return p
 
     def release_devices(self, p):
-        """Put the hardware back in a safe state (after errors and at the end of a task)."""
-        for what, action in (("trigger box", self.devs.trg.stop),
-                             ("laser", lambda: self.devs.laser.laser_off(p.get("lasers", "all")))):
-            try:
-                action()
-            except Exception as e:
-                self.logg.error(f"{p.get('name', 'task')}: {what} release failed: {e}")
+        """Put the hardware back in a safe state (after errors and at the end of a task).
+        The laser is left as it is."""
+        try:
+            self.devs.trg.stop()
+        except Exception as e:
+            self.logg.error(f"{p.get('name', 'task')}: trigger box release failed: {e}")
 
     def _record_slot(self, p, slot):
         """Worker thread. One SLM slot: start the camera, show the slot, wait, fire the trigger
