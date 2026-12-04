@@ -12,8 +12,7 @@ from PyQt6.QtCore import QObject, pyqtSlot, pyqtSignal, QTimer
 
 from . import run_threads
 from .computations import slm_calibration as slm_cal
-from .experiments import acquisition as acq
-from .experiments import slot_sequence as slseq
+from . import recording_utils as ru
 from .devices import trigger_box as tbx
 
 
@@ -29,7 +28,6 @@ class CommandExecutor(QObject):
         self.viewer = self.vw.viewer
         self.hg_panel = self.vw.hg_panel
         self.acq_panel = self.vw.acq_panel
-        self.runner = None
         self._fire_thread = None
         self._recording = None  # Acquire-button recording in progress
         self._acq_timer = QTimer(self)  # Acquire with a stack number: stop once all stacks are read
@@ -84,10 +82,6 @@ class CommandExecutor(QObject):
         self.hg_panel.Signal_calib_auto.connect(self.auto_calibration)
         self.hg_panel.Signal_calib_check.connect(self.check_spots)
         # Acquisition blocks
-        self.acq_panel.Signal_run_block.connect(self.run_acquisition_block)
-        self.acq_panel.Signal_run_slot_loop.connect(self.run_slot_loop)
-        self.acq_panel.Signal_run_power_loop.connect(self.run_power_loop)
-        self.acq_panel.Signal_run_slot_sequence.connect(self.run_slot_sequence)
         self.sig_progress.connect(self._show_progress)
 
     def _initial_setup(self):
@@ -178,17 +172,11 @@ class CommandExecutor(QObject):
         except Exception as e:
             self.logg.error(f"TriggerBox stop/reset failed: {e}")
 
-    # ---- acquisition blocks / loops --------------------------------------------
+    # ---- task status / metadata context ------------------------------------------
 
     def _show_progress(self, msg: str):
         if getattr(self.vw, "dialog_text", None) is not None:
             self.vw.dialog_text.setText(f"{msg}  (Esc to abort)")
-
-    def _slot_info(self, slot):
-        entry = self.slot_patterns.get(slot)
-        if entry is None:
-            return {"label": None, "pattern_sha1": None, "note": "slot not written in this session"}
-        return {"label": entry[0], "pattern_sha1": acq.pattern_sha1(entry[1])}
 
     def _acq_context(self):
         hs = self.cgh.holo_sys
@@ -207,163 +195,6 @@ class CommandExecutor(QObject):
             "camera_roi_gui": list(self.ctrl_panel.get_scmos_roi()),
             "exposure_ms_gui": self.ctrl_panel.get_scmos_exposure(),
         }
-
-    def _start_acquisition_task(self, title, settings: dict, job):
-        """Common checks + camera setup, then run job(runner, block_settings) in the worker thread."""
-        if self._slm_busy():
-            return
-        if self._trigger_firing():
-            self.logg.error("TriggerBox is busy firing; wait or press Stop / Reset")
-            return
-        if self._recording is not None:
-            self.logg.error("Acquire is recording or still saving; release it / wait for 'Acquisition saved'")
-            return
-        missing = [n for n in ("camera", "slm", "laser", "trg") if getattr(self.devs, n, None) is None]
-        if missing:
-            self.logg.error(f"Acquisition needs: {', '.join(missing)} (not connected)")
-            return
-        try:
-            bs = acq.BlockSettings(**settings)
-            acq.build_sequence(bs)  # validates timing / TriggerBox clock before touching hardware
-            errors, _ = acq.camera_timing_issues(bs, self.ctrl_panel.get_scmos_exposure())
-            if errors:
-                raise ValueError("; ".join(errors))
-        except Exception as e:
-            self.logg.error(f"Invalid acquisition settings: {e}")
-            return
-        if getattr(self.viewer, "live_worker", None) is not None:
-            self.logg.info("Stopping live video for the acquisition")
-            self.stop_video()
-            self.ctrl_panel.QPushButton_video.setChecked(False)
-        self.set_camera_roi()
-        readout = self.ctrl_panel.get_scmos_readout()
-        runner = acq.AcquisitionRunner(self.devs, self.logg, slot_info=self._slot_info,
-                                       context=self._acq_context(), progress=self.sig_progress.emit,
-                                       preview=self.viewer.on_camera_update_from_thread)
-        self.runner = runner
-
-        def task():
-            try:
-                runner.prepare_camera(bs.camera_trigger, readout)
-                job(runner, bs)
-            except acq.AcquisitionAborted:
-                self.logg.info(f"{title} aborted; partial data and metadata saved")
-            except Exception as e:
-                self.logg.error(f"{title} failed: {e}")
-
-        self._after_task = lambda: setattr(self, "runner", None)
-        self.vw.get_dialog(title, interrupt=True)
-        self.vw.dialog.dialog_closed.connect(runner.abort.set)
-        self.run_task(task=task)
-
-    def _stem(self, bs, kind):
-        stamp = time.strftime("%Y%m%d_%H%M%S")
-        name = f"_{bs.name}" if bs.name else ""
-        return f"{stamp}{name}_{kind}"
-
-    @pyqtSlot(dict)
-    def run_acquisition_block(self, settings: dict):
-        def job(runner, bs):
-            stem = os.path.join(self.path, self._stem(bs, f"block_slot{bs.slot:02d}_{bs.laser_power_mw:.2f}mW"))
-            meta = runner.run_block(bs, stem)
-            self.logg.info(f"Block saved: {stem}.tif ({meta['camera'].get('n_frames')} frames); "
-                           f"warnings: {meta['warnings'] or 'none'}")
-        self._start_acquisition_task("Acquisition Block", settings, job)
-
-    @pyqtSlot(dict, str, float)
-    def run_slot_loop(self, settings: dict, slots_text: str, interval_s: float):
-        try:
-            slots = acq.parse_slots(slots_text)
-        except Exception as e:
-            self.logg.error(f"Invalid slot list {slots_text!r}: {e}")
-            return
-
-        def job(runner, bs):
-            folder = os.path.join(self.path, self._stem(bs, "slotloop"))
-            s = runner.run_slot_loop(bs, slots, folder, interval_s)
-            self.logg.info(f"Slot loop saved: {folder} ({s['n_blocks']} blocks)")
-        self._start_acquisition_task("Slot Loop", settings, job)
-
-    @pyqtSlot(dict, float, float, int, float)
-    def run_power_loop(self, settings: dict, start: float, step: float, n: int, interval_s: float):
-        try:
-            powers = acq.power_steps(start, step, n)
-        except Exception as e:
-            self.logg.error(f"Invalid power steps: {e}")
-            return
-        max_p = self.ctrl_panel.QDoubleSpinBox_laserpower_473.maximum()
-        if max(powers) > max_p:
-            self.logg.error(f"Power loop exceeds {max_p} mW: {powers}")
-            return
-
-        def job(runner, bs):
-            folder = os.path.join(self.path, self._stem(bs, "powerloop"))
-            s = runner.run_power_loop(bs, powers, folder, interval_s)
-            self.logg.info(f"Power loop saved: {folder} ({s['n_blocks']} blocks)")
-        self._start_acquisition_task("Power Loop", settings, job)
-
-    @pyqtSlot(dict)
-    def run_slot_sequence(self, settings: dict):
-        """One recording over several SLM slots; per slot: display, wait, fire the DO / AO rows (timed)."""
-        if self._slm_busy():
-            return
-        if self._trigger_firing():
-            self.logg.error("TriggerBox is busy firing; wait or press Stop / Reset")
-            return
-        if self._recording is not None:
-            self.logg.error("Acquire is recording or still saving; release it / wait for 'Acquisition saved'")
-            return
-        missing = [n for n in ("camera", "slm", "laser", "trg") if getattr(self.devs, n, None) is None]
-        if missing:
-            self.logg.error(f"Slot sequence needs: {', '.join(missing)} (not connected)")
-            return
-        outputs = self.ctrl_panel.get_trigger_outputs()
-        try:
-            ss = slseq.SlotSequenceSettings(**{**settings, "slots": acq.parse_slots(settings["slots"])})
-            ss.validate()
-            seq, summary, dur_ms, _ = slseq.build_trigger(outputs)
-        except Exception as e:
-            self.logg.error(f"Invalid slot sequence settings: {e}")
-            return
-        max_p = self.ctrl_panel.QDoubleSpinBox_laserpower_473.maximum()
-        if ss.laser_power_mw > max_p:
-            self.logg.error(f"Laser power {ss.laser_power_mw} mW exceeds {max_p} mW")
-            return
-        unwritten = [s for s in ss.slots if s not in self.slot_patterns]
-        if unwritten:
-            self.logg.warning(f"Slot sequence: slot(s) {unwritten} not written in this session")
-        if getattr(self.viewer, "live_worker", None) is not None:
-            self.logg.info("Stopping live video for the slot sequence")
-            self.stop_video()
-            self.ctrl_panel.QPushButton_video.setChecked(False)
-        self.set_camera_roi()
-        readout = self.ctrl_panel.get_scmos_readout()
-        runner = slseq.SlotSequenceRunner(self.devs, self.logg, slot_info=self._slot_info,
-                                          context=self._acq_context(), progress=self.sig_progress.emit)
-        self.runner = runner
-        stem = os.path.join(self.path, f"{time.strftime('%Y%m%d_%H%M%S')}"
-                                       f"{'_' + ss.name if ss.name else ''}_slotseq")
-        self.logg.info(f"Slot sequence: slots {ss.slots}, {ss.slm_to_trigger_ms:g} ms SLM -> trigger, "
-                       f"{dur_ms:g} ms TriggerBox sequence per slot ({seq.sysclk_hz} Hz clock)")
-
-        def task():
-            try:
-                runner.prepare_camera(readout)
-                meta = runner.run(ss, outputs, stem)
-                st = meta.get("delay_stats_ms", {})
-                self.logg.info(f"Slot sequence saved: {stem}.tif ({meta['camera'].get('n_frames')} frames); "
-                               f"SLM -> RUN {st.get('mean', float('nan')):.3f} ms "
-                               f"(min {st.get('min', float('nan')):.3f}, max {st.get('max', float('nan')):.3f}); "
-                               f"warnings: {meta['warnings'] or 'none'}")
-            except acq.AcquisitionAborted:
-                self.logg.info("Slot sequence aborted; partial data and metadata saved")
-            except Exception as e:
-                self.logg.error(f"Slot sequence failed: {e}")
-
-        self._after_task = lambda: setattr(self, "runner", None)
-        self.vw.get_dialog("Slot Sequence", interrupt=True)
-        self.vw.dialog.dialog_closed.connect(runner.abort.set)
-        self.run_task(task=task)
 
     CORRECTION_SLOT = 0  # holds the correction pattern; never overwritten by holograms
     FIRST_HOLOGRAM_SLOT = 1
@@ -608,9 +439,9 @@ class CommandExecutor(QObject):
             info = cam.get_recording_info() or {}
             frame_bytes = 2 * int(info.get("pixels_x") or 2400) * int(info.get("pixels_y") or 2400)
             n_frames = max(1, int(n_frames))
-            bigtiff = n_frames * frame_bytes > acq.BIGTIFF_THRESHOLD_BYTES  # one stack > ~3.5 GB
+            bigtiff = n_frames * frame_bytes > ru.BIGTIFF_THRESHOLD_BYTES  # one stack > ~3.5 GB
             path = os.path.join(self.path, name + ".tif")
-            rate_text, rate_warn = acq.data_rate_message(info)
+            rate_text, rate_warn = ru.data_rate_message(info)
             self.logg.info(f"Acquisition: {rate_text}")
             if rate_warn:
                 self.logg.warning(rate_warn)
@@ -679,7 +510,7 @@ class CommandExecutor(QObject):
         ts = summary.pop("timestamps_perf_s", []) or []
         nrs = summary.pop("frame_nrs", []) or []
         meta = {"schema": "minimiao.acquisition/1", "created": rec["created"],
-                "software": {"package": "minimiao", "git_commit": acq._git_commit()},
+                "software": {"package": "minimiao", "git_commit": ru._git_commit()},
                 "files": {"stacks": summary.pop("files", None) or [{"file": os.path.basename(rec["path"])}],
                           "frames_per_stack": rec["n_frames"], "stacks_requested": rec["n_stacks"] or None,
                           "bigtiff": rec["bigtiff"]},
@@ -696,14 +527,14 @@ class CommandExecutor(QObject):
                                     f"frames ({rec['n_stacks']} x {rec['n_frames']})")
         if summary.get("error"):
             meta["warnings"].append(f"recorder: {summary['error']}")
-        meta["warnings"].extend(acq.recorder_warnings(summary))
+        meta["warnings"].extend(ru.recorder_warnings(summary))
         if rec.get("rate_warning"):
             meta["warnings"].append(rec["rate_warning"])
         for w in meta["warnings"]:
             self.logg.warning(f"Acquisition: {w}")
         json_path = os.path.splitext(rec["path"])[0] + ".json"
         try:
-            acq.write_json(json_path, meta)
+            ru.write_json(json_path, meta)
         except Exception as e:
             self.logg.error(f"Error writing acquisition metadata: {e}")
         n_files = len(meta["files"]["stacks"])
@@ -1170,7 +1001,7 @@ class CommandExecutor(QObject):
                           "landed_vs_picked": relation,
                           "slm_offset": [self.cgh.holo_sys.slm_offset_x, self.cgh.holo_sys.slm_offset_y],
                           "f_fresnel_m": self.cgh.hologram_lens_f(), "camera_roi": list(self.ctrl_panel.get_scmos_roi())}
-                acq.write_json(base + ".json", record)
+                ru.write_json(base + ".json", record)
                 tf.imwrite(base + "_frames.tif", np.stack(frames).astype(np.float32))
                 result.update(singles=singles, multi=multi_pts, es=err_single, em=err_multi, path=base + ".json",
                               relation=relation,
