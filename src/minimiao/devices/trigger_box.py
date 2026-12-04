@@ -387,26 +387,34 @@ def gclk4_prescaler(sysclk_hz: float, pwm_freqs: list[float]) -> Optional[int]:
 
 
 def choose_sysclk(pulse_freqs: list[int], min_width_us: float = 0.0,
-                  max_hz: int = SAFE_SYSCLK_HZ, widths_us: Optional[list] = None) -> Optional[int]:
+                  max_hz: int = SAFE_SYSCLK_HZ, widths_us: Optional[list] = None,
+                  lowest: bool = False, min_hz: int = 1000) -> Optional[int]:
     """
     Highest SYSCLK (<= max_hz) that is a multiple of LCM(pulse_freqs) (pulses
     phase-locked to ticks), has a common GCLK4 prescaler with every PWM
     frequency (spec 9.6), and makes the shortest pulse >= 2 ticks.
     E.g. a 10 Hz train needs SYSCLK <= ~6.5 kHz because of the shared prescaler.
+    lowest=True: the lowest such SYSCLK >= min_hz instead (least work per second for the box;
+    used when analog outputs run, which at a high SYSCLK made the box drop ticks and pulses).
     """
     l = 1
     for fq in pulse_freqs:
         l = l * fq // math.gcd(l, fq)
     top = (max_hz // l) * l
+    if lowest:
+        bottom = max(l, int(math.ceil(min_hz / l)) * l)
+        candidates = range(bottom, top + 1, l)
+    else:
+        candidates = range(top, l - 1, -l)
     # first pass: every pulse width is a whole number of ticks; second pass: any feasible clock
     for exact in ((True, False) if widths_us else (False,)):
-        f = top
-        while f >= l and f >= 1:
+        for f in candidates:
+            if f < 1:
+                continue
             if (gclk4_prescaler(f, pulse_freqs) is not None
                     and (min_width_us <= 0 or min_width_us >= 2e6 / f)
                     and (not exact or all((w * f) % 1_000_000 == 0 for w in widths_us))):
                 return f
-            f -= l
     return None
 
 
@@ -581,7 +589,9 @@ def _fit_clock(channels, max_sysclk_hz=SAFE_SYSCLK_HZ) -> Optional[int]:
     if not pwm:
         return 1000  # level outputs / analog only: 1 ms ticks match the ms resolution
     freqs, widths = [c.freq_hz for c in pwm], [c.width_us for c in pwm]
-    return choose_sysclk(freqs, min_width_us=min(widths), max_hz=max_sysclk_hz, widths_us=widths)
+    analog = any(c.kind == "ana" and c.enabled for c in channels)
+    return choose_sysclk(freqs, min_width_us=min(widths), max_hz=max_sysclk_hz, widths_us=widths,
+                         lowest=analog)
 
 
 def _split_trains_into_levels(channels, max_sysclk_hz=SAFE_SYSCLK_HZ):
