@@ -83,6 +83,7 @@ class CommandExecutor(QObject):
         self.hg_panel.Signal_calib_check.connect(self.check_spots)
         # Acquisition blocks
         self.sig_progress.connect(self._show_progress)
+        self.acq_panel.Signal_run_sequential.connect(self.run_sequential)
 
     def _initial_setup(self):
         self.logg.info("Finish setting up controllers")
@@ -195,6 +196,172 @@ class CommandExecutor(QObject):
             "camera_roi_gui": list(self.ctrl_panel.get_scmos_roi()),
             "exposure_ms_gui": self.ctrl_panel.get_scmos_exposure(),
         }
+
+    # ---- task: sequential acquisition over SLM slots -----------------------------------
+
+    SLM_SETTLE_S = 0.020        # wait after showing a slot, before firing the trigger sequence
+    FRAME_WAIT_S = 0.5          # after the trigger sequence: wait at most this long for missing frames
+
+    def prepare_task(self, name):
+        """GUI thread. Read the trigger box, laser and camera parameters from the GUI and prepare
+        all devices. Returns the parameter dict, or None if the task cannot start."""
+        if getattr(self, "task_worker", None) is not None and self.task_worker.isRunning():
+            self.logg.error("Another task is running")
+            return None
+        if self._trigger_firing() or self._recording is not None:
+            self.logg.error("TriggerBox is firing or Acquire is recording")
+            return None
+        missing = [n for n in ("camera", "slm", "laser", "trg") if getattr(self.devs, n, None) is None]
+        if missing:
+            self.logg.error(f"{name} needs: {', '.join(missing)}")
+            return None
+        # ---- 1. read parameters from the GUI
+        try:
+            p = {
+                "name": name,
+                # trigger box: DO#1-8 / AO#1-4 rows
+                "trigger_outputs": self.ctrl_panel.get_trigger_outputs(),
+                # laser
+                "lasers": ["473"],
+                "laser_powers": [self.ctrl_panel.QDoubleSpinBox_laserpower_473.value()],
+                # camera (Ctrl Panel)
+                "roi": self.ctrl_panel.get_scmos_roi(),
+                "exposure_ms": self.ctrl_panel.get_scmos_exposure(),
+                "readout": self.ctrl_panel.get_scmos_readout(),
+                "camera_trigger": "external",
+                "n_frames": self.ctrl_panel.QSpinBox_acquisition_frames.value(),
+            }
+            p["seq"], p["trigger_summary"] = tbx.sequence_from_outputs(p["trigger_outputs"])
+        except Exception as e:
+            self.logg.error(f"{name}: invalid settings: {e}")
+            return None
+        # ---- 2. prepare the devices
+        try:
+            if getattr(self.viewer, "live_worker", None) is not None:
+                self.stop_video()
+                self.ctrl_panel.QPushButton_video.setChecked(False)
+            self.set_camera_roi()
+            port, speed, gain = p["readout"]
+            self.devs.camera.prepare_recording(p["camera_trigger"], port, speed, gain)
+            p["camera_info"] = self.devs.camera.get_recording_info() or {}
+            self.devs.laser.set_modulation_mode(p["lasers"], p["laser_powers"])
+            p["trigger_arm"] = (self.devs.trg.prepare(p["seq"]) or {}).get("raw", "reused armed sequence")
+        except Exception as e:
+            self.logg.error(f"{name}: device preparation failed: {e}")
+            self.release_devices(p)
+            return None
+        self.logg.info(f"{name} prepared: {tbx.describe_outputs(p['trigger_summary'])}")
+        return p
+
+    def release_devices(self, p):
+        """Put the hardware back in a safe state (after errors and at the end of a task)."""
+        for what, action in (("trigger box", self.devs.trg.stop),
+                             ("laser", lambda: self.devs.laser.laser_off(p.get("lasers", "all")))):
+            try:
+                action()
+            except Exception as e:
+                self.logg.error(f"{p.get('name', 'task')}: {what} release failed: {e}")
+
+    def _record_slot(self, p, slot):
+        """Worker thread. One SLM slot: start the camera, show the slot, wait, fire the trigger
+        sequence, collect up to n_frames, save <folder>/slot_XX.tif. Never waits for frames that
+        do not come: after the sequence, at most FRAME_WAIT_S, then the stack is saved as it is."""
+        cam, tb, n = self.devs.camera, self.devs.trg, p["n_frames"]
+        fname = f"slot_{slot:02d}.tif"
+        frame_bytes = 2 * int(p["camera_info"].get("pixels_x") or 2400) * int(p["camera_info"].get("pixels_y") or 2400)
+        info = {"slot": slot, "file": fname, "frames_expected": n,
+                "slot_label": (self.slot_patterns.get(slot) or (None,))[0]}
+        cam.start_recording(os.path.join(p["folder"], fname), n_frames=None, max_frames=n,
+                            bigtiff=n * frame_bytes > ru.BIGTIFF_THRESHOLD_BYTES)
+        try:
+            t0 = time.perf_counter()
+            self.devs.slm.display_pattern(slot)
+            info["t_slm_s"] = time.perf_counter() - t0
+            time.sleep(max(0.0, self.SLM_SETTLE_S - (time.perf_counter() - t0 - info["t_slm_s"])))
+            info["t_trigger_s"] = time.perf_counter() - t0
+            tb.execute(p["seq"], wait=True)
+            info["t_trigger_done_s"] = time.perf_counter() - t0
+            t_end = time.perf_counter() + self.FRAME_WAIT_S
+            while time.perf_counter() < t_end:
+                if (cam.recording_progress() or {}).get("n_frames", 0) >= n:
+                    break
+                time.sleep(0.01)
+        finally:
+            summary = cam.stop_recording() or {}
+        got = summary.get("n_frames") or 0
+        info.update({"frames_received": got, "frames_dropped": summary.get("n_dropped", 0),
+                     "dropped_frame_nrs": summary.get("dropped_frame_nrs", []),
+                     "complete": got >= n, "error": summary.get("error")})
+        if got < n:
+            info["note"] = f"{n - got} frame(s) missing after the trigger sequence; stack saved as it is"
+            self.logg.warning(f"Slot {slot}: {got} of {n} frames; stack saved as it is")
+        return info
+
+    def sequential_task(self, p):
+        """Worker thread. For each SLM slot from first to last: _record_slot. Metadata is rewritten
+        after every slot, so an aborted or failed run still has a complete record."""
+        meta = {"schema": "minimiao.sequential/1", "status": "running",
+                "created": time.strftime("%Y-%m-%d %H:%M:%S"),
+                "software": {"package": "minimiao", "git_commit": ru._git_commit()},
+                "slots_requested": p["slots"], "frames_per_slot": p["n_frames"],
+                "slm_settle_ms": self.SLM_SETTLE_S * 1e3,
+                "camera": dict(p["camera_info"], roi_gui=list(p["roi"]), readout=list(p["readout"])),
+                "laser": {"lasers": p["lasers"], "powers_mw": p["laser_powers"], "mode": "digital modulation"},
+                "trigger_box": {"outputs": p["trigger_summary"], "commands": p["seq"].commands(),
+                                "sysclk_hz": p["seq"].sysclk_hz, "arm": p["trigger_arm"]},
+                "context": p["context"], "slots": [], "warnings": []}
+        json_path = os.path.join(p["folder"], "sequential.json")
+        try:
+            for i, slot in enumerate(p["slots"]):
+                if self._task_abort.is_set():
+                    meta["status"] = "aborted"
+                    self.logg.info("Sequential acquisition aborted")
+                    break
+                self.sig_progress.emit(f"Sequential: slot {slot} ({i + 1}/{len(p['slots'])})")
+                info = self._record_slot(p, slot)
+                meta["slots"].append(info)
+                if not info["complete"]:
+                    meta["warnings"].append(f"slot {slot}: {info['frames_received']} of {info['frames_expected']} "
+                                            f"frames")
+                ru.write_json(json_path, meta)
+            else:
+                meta["status"] = "complete"
+        except Exception as e:
+            meta["status"] = f"error: {e}"
+            self.logg.error(f"Sequential acquisition error: {e}")
+        finally:
+            self.release_devices(p)
+            ru.write_json(json_path, meta)
+            self.logg.info(f"Sequential acquisition {meta['status']}: {len(meta['slots'])} slot(s) in {p['folder']}"
+                           + (f"; warnings: {meta['warnings']}" if meta["warnings"] else ""))
+
+    @pyqtSlot(int, int)
+    def run_sequential(self, first, last):
+        if last < first:
+            self.logg.error(f"Sequential: last slot {last} is before first slot {first}")
+            return
+        p = self.prepare_task("sequential")
+        if p is None:
+            return
+        p["slots"] = list(range(first, last + 1))
+        p["context"] = self._acq_context()
+        folder = os.path.join(self.path, time.strftime("%Y%m%d%H%M") + "_sequential")
+        k = 2
+        while os.path.exists(folder):           # same minute: do not overwrite an earlier run
+            folder = os.path.join(self.path, time.strftime("%Y%m%d%H%M") + f"_sequential_{k}")
+            k += 1
+        try:
+            os.makedirs(folder)
+        except Exception as e:
+            self.logg.error(f"Error creating directory {folder}: {e}")
+            self.release_devices(p)
+            return
+        p["folder"] = folder
+        self.logg.info(f"Directory {folder} has been created successfully.")
+        self._task_abort = threading.Event()
+        self.vw.get_dialog("Sequential Acquisition", interrupt=True)
+        self.vw.dialog.dialog_closed.connect(self._task_abort.set)
+        self.run_task(task=lambda: self.sequential_task(p))
 
     CORRECTION_SLOT = 0  # holds the correction pattern; never overwritten by holograms
     FIRST_HOLOGRAM_SLOT = 1

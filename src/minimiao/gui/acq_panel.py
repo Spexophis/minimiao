@@ -1,18 +1,46 @@
 # Copyright (c) 2025 Ruizhe Lin
 # Licensed under the MIT License.
 
-"""Acquisition panel: empty; task buttons are added here as tasks are rebuilt."""
+"""Acquisition panel: one group per acquisition task."""
 
-from PyQt6.QtWidgets import QWidget, QVBoxLayout
+from PyQt6.QtCore import pyqtSignal
+from PyQt6.QtWidgets import QWidget, QVBoxLayout, QHBoxLayout
 
 from minimiao import logger
 
+try:
+    from . import custom_widgets as cw
+except ImportError:
+    from minimiao.gui import custom_widgets as cw
+
 
 class AcqPanel(QWidget):
+    Signal_run_sequential = pyqtSignal(int, int)  # first SLM slot, last SLM slot
 
     def __init__(self, logg=None, parent=None):
         super().__init__(parent)
         self.logg = logg or logger.setup_logging()
         self.layout_main = QVBoxLayout(self)
+        self.layout_main.addWidget(self._create_sequential_group())
         self.layout_main.addStretch(1)
         self.setLayout(self.layout_main)
+        self.QPushButton_sequential.clicked.connect(
+            lambda: self.Signal_run_sequential.emit(self.QSpinBox_seq_first.value(), self.QSpinBox_seq_last.value()))
+
+    def _create_sequential_group(self):
+        group = cw.GroupWidget()
+        area, g = cw.create_scroll_area("G")
+        self.QSpinBox_seq_first = cw.SpinBoxWidget(1, 1024, 1, 1)
+        self.QSpinBox_seq_last = cw.SpinBoxWidget(1, 1024, 1, 6)
+        self.QPushButton_sequential = cw.PushButtonWidget("Run Sequential")
+        g.addWidget(cw.LabelWidget("Sequential Acquisition (SLM slots)"), 0, 0, 1, 4)
+        g.addWidget(cw.LabelWidget("From slot"), 1, 0)
+        g.addWidget(self.QSpinBox_seq_first, 1, 1)
+        g.addWidget(cw.LabelWidget("To slot"), 1, 2)
+        g.addWidget(self.QSpinBox_seq_last, 1, 3)
+        g.addWidget(self.QPushButton_sequential, 2, 3)
+        g.addWidget(cw.LabelWidget("Per slot: show slot, wait 20 ms, fire the Trigger Box DO / AO rows, record "
+                                   "Frame # frames (camera settings from the Ctrl Panel). Esc aborts."), 3, 0, 1, 4)
+        hl = QHBoxLayout(group)
+        hl.addWidget(area)
+        return group
