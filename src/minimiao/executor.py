@@ -85,6 +85,7 @@ class CommandExecutor(QObject):
         # Acquisition blocks
         self.sig_progress.connect(self._show_progress)
         self.acq_panel.Signal_run_sequential.connect(self.run_sequential)
+        self.acq_panel.Signal_run_power_ramp.connect(self.run_power_ramp)
         self.sig_slm_shown.connect(self._show_slm_slot_in_gui)
 
     def _initial_setup(self):
@@ -199,7 +200,7 @@ class CommandExecutor(QObject):
             "exposure_ms_gui": self.ctrl_panel.get_scmos_exposure(),
         }
 
-    # ---- task: sequential acquisition over SLM slots -----------------------------------
+    # ---- acquisition tasks: sequential over SLM slots, power ramp -----------------------
 
     SLM_SETTLE_S = 0.020        # wait after showing a slot, before firing the trigger sequence
     FRAME_WAIT_S = 0.5          # after the trigger sequence: wait at most this long for missing frames
@@ -268,12 +269,11 @@ class CommandExecutor(QObject):
         """GUI thread: show the number of the SLM slot a task just displayed."""
         self.ctrl_panel.QSpinBox_SLM_Slot.setValue(slot)
 
-    def _record_slot(self, p, slot):
-        """Worker thread. One SLM slot: start the camera, show the slot, wait, fire the trigger
-        sequence, collect up to n_frames, save <folder>/slot_XX.tif. Never waits for frames that
+    def _record_slot(self, p, slot, fname):
+        """Worker thread. One stack: start the camera, show the slot, wait, fire the trigger
+        sequence, collect up to n_frames, save <folder>/<fname>. Never waits for frames that
         do not come: after the sequence, at most FRAME_WAIT_S, then the stack is saved as it is."""
         cam, tb, n = self.devs.camera, self.devs.trg, p["n_frames"]
-        fname = f"slot_{slot:02d}.tif"
         frame_bytes = 2 * int(p["camera_info"].get("pixels_x") or 2400) * int(p["camera_info"].get("pixels_y") or 2400)
         info = {"slot": slot, "file": fname, "frames_expected": n,
                 "slot_label": (self.slot_patterns.get(slot) or (None,))[0]}
@@ -306,59 +306,61 @@ class CommandExecutor(QObject):
             self.logg.warning(f"Slot {slot}: {got} of {n} frames; stack saved as it is")
         return info
 
-    def sequential_task(self, p):
-        """Worker thread. For each SLM slot from first to last: _record_slot. Metadata is rewritten
-        after every slot, so an aborted or failed run still has a complete record."""
-        meta = {"schema": "minimiao.sequential/1", "status": "running",
+    def acquisition_task(self, p):
+        """Worker thread. Work through p["plan"]: one stack per entry {"slot", "file", "power_mw"
+        (None = keep the laser as prepared)}. Metadata <kind>.json is rewritten after every stack,
+        so an aborted or failed run still has a complete record."""
+        meta = {"schema": f"minimiao.{p['name']}/1", "kind": p["name"], "status": "running",
                 "created": time.strftime("%Y-%m-%d %H:%M:%S"),
                 "software": {"package": "minimiao", "git_commit": ru._git_commit()},
-                "slots_requested": p["slots"], "frames_per_slot": p["n_frames"],
+                "plan": p["plan_summary"], "frames_per_stack": p["n_frames"],
                 "slm_settle_ms": self.SLM_SETTLE_S * 1e3,
                 "camera": dict(p["camera_info"], roi_gui=list(p["roi"]), readout=list(p["readout"])),
-                "laser": {"lasers": p["lasers"], "powers_mw": p["laser_powers"], "mode": "digital modulation"},
+                "laser": {"lasers": p["lasers"], "powers_mw_at_start": p["laser_powers"],
+                          "mode": "digital modulation"},
                 "trigger_box": {"outputs": p["trigger_summary"], "commands": p["seq"].commands(),
                                 "sysclk_hz": p["seq"].sysclk_hz, "arm": p["trigger_arm"]},
-                "context": p["context"], "slots": [], "warnings": []}
-        json_path = os.path.join(p["folder"], "sequential.json")
+                "context": p["context"], "stacks": [], "warnings": []}
+        json_path = os.path.join(p["folder"], f"{p['name']}.json")
+        power_now = None
         try:
-            for i, slot in enumerate(p["slots"]):
+            for i, step in enumerate(p["plan"]):
                 if self._task_abort.is_set():
                     meta["status"] = "aborted"
-                    self.logg.info("Sequential acquisition aborted")
+                    self.logg.info(f"{p['name']} aborted")
                     break
-                self.sig_progress.emit(f"Sequential: slot {slot} ({i + 1}/{len(p['slots'])})")
-                info = self._record_slot(p, slot)
-                meta["slots"].append(info)
+                pw = step.get("power_mw")
+                self.sig_progress.emit(f"{p['name']}: slot {step['slot']}"
+                                       + (f", {pw:g} mW" if pw is not None else "") + f" ({i + 1}/{len(p['plan'])})")
+                if pw is not None and pw != power_now:
+                    self.devs.laser.set_modulation_mode(p["lasers"], [pw])
+                    power_now = pw
+                info = self._record_slot(p, step["slot"], step["file"])
+                info["power_mw"] = pw
+                meta["stacks"].append(info)
                 if not info["complete"]:
-                    meta["warnings"].append(f"slot {slot}: {info['frames_received']} of {info['frames_expected']} "
-                                            f"frames")
+                    meta["warnings"].append(f"{step['file']}: {info['frames_received']} of "
+                                            f"{info['frames_expected']} frames")
                 ru.write_json(json_path, meta)
             else:
                 meta["status"] = "complete"
         except Exception as e:
             meta["status"] = f"error: {e}"
-            self.logg.error(f"Sequential acquisition error: {e}")
+            self.logg.error(f"{p['name']} error: {e}")
         finally:
             self.release_devices(p)
             ru.write_json(json_path, meta)
-            self.logg.info(f"Sequential acquisition {meta['status']}: {len(meta['slots'])} slot(s) in {p['folder']}"
+            self.logg.info(f"{p['name']} {meta['status']}: {len(meta['stacks'])} stack(s) in {p['folder']}"
                            + (f"; warnings: {meta['warnings']}" if meta["warnings"] else ""))
 
-    @pyqtSlot(int, int)
-    def run_sequential(self, first, last):
-        if last < first:
-            self.logg.error(f"Sequential: last slot {last} is before first slot {first}")
-            return
-        p = self.prepare_task("sequential")
-        if p is None:
-            return
-        p["slots"] = list(range(first, last + 1))
+    def _start_acquisition(self, p, title):
+        """GUI thread, after prepare_task and the plan: create <YYYYMMDDHHMM>_<name>/, open the
+        dialog (Esc aborts) and run acquisition_task in the worker thread."""
         p["context"] = self._acq_context()
-        folder = os.path.join(self.path, time.strftime("%Y%m%d%H%M") + "_sequential")
-        k = 2
+        stamp = time.strftime("%Y%m%d%H%M")
+        folder, k = os.path.join(self.path, f"{stamp}_{p['name']}"), 2
         while os.path.exists(folder):           # same minute: do not overwrite an earlier run
-            folder = os.path.join(self.path, time.strftime("%Y%m%d%H%M") + f"_sequential_{k}")
-            k += 1
+            folder, k = os.path.join(self.path, f"{stamp}_{p['name']}_{k}"), k + 1
         try:
             os.makedirs(folder)
         except Exception as e:
@@ -368,9 +370,46 @@ class CommandExecutor(QObject):
         p["folder"] = folder
         self.logg.info(f"Directory {folder} has been created successfully.")
         self._task_abort = threading.Event()
-        self.vw.get_dialog("Sequential Acquisition", interrupt=True)
+        self.vw.get_dialog(title, interrupt=True)
         self.vw.dialog.dialog_closed.connect(self._task_abort.set)
-        self.run_task(task=lambda: self.sequential_task(p))
+        self.run_task(task=lambda: self.acquisition_task(p))
+
+    @pyqtSlot(int, int)
+    def run_sequential(self, first, last):
+        """Acq Panel: one stack per SLM slot from first to last (slot_XX.tif)."""
+        if last < first:
+            self.logg.error(f"Sequential: last slot {last} is before first slot {first}")
+            return
+        p = self.prepare_task("sequential")
+        if p is None:
+            return
+        p["plan"] = [{"slot": s, "file": f"slot_{s:02d}.tif", "power_mw": None} for s in range(first, last + 1)]
+        p["plan_summary"] = {"slots": list(range(first, last + 1))}
+        self._start_acquisition(p, "Sequential Acquisition")
+
+    @pyqtSlot(int, int, float, float, int)
+    def run_power_ramp(self, first, last, p_first, p_last, n_steps):
+        """Acq Panel: for every SLM slot from first to last, one stack per laser power from p_first
+        to p_last in n_steps steps (slot_XX_power_YY_<P>mW.tif)."""
+        if last < first:
+            self.logg.error(f"Power ramp: last slot {last} is before first slot {first}")
+            return
+        if n_steps < 1:
+            self.logg.error("Power ramp: steps must be >= 1")
+            return
+        powers = [round(float(x), 3) for x in np.linspace(p_first, p_last, n_steps)]
+        p_max = self.ctrl_panel.QDoubleSpinBox_laserpower_473.maximum()
+        if min(powers) < 0 or max(powers) > p_max:
+            self.logg.error(f"Power ramp: powers must be within 0-{p_max:g} mW (got {powers})")
+            return
+        p = self.prepare_task("power_ramp")
+        if p is None:
+            return
+        slots = list(range(first, last + 1))
+        p["plan"] = [{"slot": s, "power_mw": pw, "file": f"slot_{s:02d}_power_{k:02d}_{pw:.2f}mW.tif"}
+                     for s in slots for k, pw in enumerate(powers)]
+        p["plan_summary"] = {"slots": slots, "powers_mw": powers}
+        self._start_acquisition(p, "Power Ramp")
 
     CORRECTION_SLOT = 0  # holds the correction pattern; never overwritten by holograms
     FIRST_HOLOGRAM_SLOT = 1
