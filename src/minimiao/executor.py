@@ -18,6 +18,7 @@ from .devices import trigger_box as tbx
 
 class CommandExecutor(QObject):
     sig_progress = pyqtSignal(str)
+    sig_slm_shown = pyqtSignal(int)  # worker thread -> GUI: SLM slot now displayed (pattern view + slot box)
     sig_trigger_status = pyqtSignal(str)
 
     def __init__(self, dev, cwd, cmp, path, logger=None):
@@ -84,6 +85,7 @@ class CommandExecutor(QObject):
         # Acquisition blocks
         self.sig_progress.connect(self._show_progress)
         self.acq_panel.Signal_run_sequential.connect(self.run_sequential)
+        self.sig_slm_shown.connect(self._show_slm_slot_in_gui)
 
     def _initial_setup(self):
         self.logg.info("Finish setting up controllers")
@@ -261,6 +263,14 @@ class CommandExecutor(QObject):
         except Exception as e:
             self.logg.error(f"{p.get('name', 'task')}: trigger box release failed: {e}")
 
+    @pyqtSlot(int)
+    def _show_slm_slot_in_gui(self, slot):
+        """GUI thread: show the pattern of the SLM slot a task just displayed, and the slot number."""
+        entry = self.slot_patterns.get(slot)
+        if entry is not None:
+            self.hg_panel.set_pattern_image(entry[1])
+        self.ctrl_panel.QSpinBox_SLM_Slot.setValue(slot)
+
     def _record_slot(self, p, slot):
         """Worker thread. One SLM slot: start the camera, show the slot, wait, fire the trigger
         sequence, collect up to n_frames, save <folder>/slot_XX.tif. Never waits for frames that
@@ -272,10 +282,13 @@ class CommandExecutor(QObject):
                 "slot_label": (self.slot_patterns.get(slot) or (None,))[0]}
         cam.start_recording(os.path.join(p["folder"], fname), n_frames=None, max_frames=n,
                             bigtiff=n * frame_bytes > ru.BIGTIFF_THRESHOLD_BYTES)
+        if getattr(cam, "data", None) is not None:  # camera frames live in the viewer (~10 Hz preview)
+            cam.data.on_update(self.viewer.on_camera_update_from_thread)
         try:
             t0 = time.perf_counter()
             self.devs.slm.display_pattern(slot)
             info["t_slm_s"] = time.perf_counter() - t0
+            self.sig_slm_shown.emit(slot)               # SLM pattern view updates in the GUI
             time.sleep(max(0.0, self.SLM_SETTLE_S - (time.perf_counter() - t0 - info["t_slm_s"])))
             info["t_trigger_s"] = time.perf_counter() - t0
             tb.execute(p["seq"], wait=True)
