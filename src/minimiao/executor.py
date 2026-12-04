@@ -18,7 +18,7 @@ from .devices import trigger_box as tbx
 
 class CommandExecutor(QObject):
     sig_progress = pyqtSignal(str)
-    sig_slm_shown = pyqtSignal(int)  # worker thread -> GUI: SLM slot now displayed (pattern view + slot box)
+    sig_slm_shown = pyqtSignal(int)  # worker thread -> GUI: SLM slot now displayed (slot box)
     sig_trigger_status = pyqtSignal(str)
 
     def __init__(self, dev, cwd, cmp, path, logger=None):
@@ -265,10 +265,7 @@ class CommandExecutor(QObject):
 
     @pyqtSlot(int)
     def _show_slm_slot_in_gui(self, slot):
-        """GUI thread: show the pattern of the SLM slot a task just displayed, and the slot number."""
-        entry = self.slot_patterns.get(slot)
-        if entry is not None:
-            self.hg_panel.set_pattern_image(entry[1])
+        """GUI thread: show the number of the SLM slot a task just displayed."""
         self.ctrl_panel.QSpinBox_SLM_Slot.setValue(slot)
 
     def _record_slot(self, p, slot):
@@ -288,7 +285,7 @@ class CommandExecutor(QObject):
             t0 = time.perf_counter()
             self.devs.slm.display_pattern(slot)
             info["t_slm_s"] = time.perf_counter() - t0
-            self.sig_slm_shown.emit(slot)               # SLM pattern view updates in the GUI
+            self.sig_slm_shown.emit(slot)               # slot number in the Ctrl Panel
             time.sleep(max(0.0, self.SLM_SETTLE_S - (time.perf_counter() - t0 - info["t_slm_s"])))
             info["t_trigger_s"] = time.perf_counter() - t0
             tb.execute(p["seq"], wait=True)
