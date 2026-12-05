@@ -18,6 +18,8 @@ An acquisition is ONE function that returns a list of steps:
         return [step(file="...", slot=..., power_mw=..., frames=..., wait_ms=..., action=..., info=...), ...]
 
 Int(...) becomes a spin box, Float(...) a double spin box in the Acq Panel.
+
+Full guide for students: docs/ACQUISITIONS.md
 """
 
 ACQUISITIONS = {}  # name -> {"title", "params", "plan"}; filled by @acquisition, read by the Acq Panel
