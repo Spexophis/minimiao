@@ -13,6 +13,7 @@ from PyQt6.QtCore import QObject, pyqtSlot, pyqtSignal, QTimer
 from . import run_threads
 from .computations import slm_calibration as slm_cal
 from . import recording_utils as ru
+from .acquisitions import ACQUISITIONS
 from .devices import trigger_box as tbx
 
 
@@ -84,8 +85,7 @@ class CommandExecutor(QObject):
         self.hg_panel.Signal_calib_check.connect(self.check_spots)
         # Acquisition blocks
         self.sig_progress.connect(self._show_progress)
-        self.acq_panel.Signal_run_sequential.connect(self.run_sequential)
-        self.acq_panel.Signal_run_power_ramp.connect(self.run_power_ramp)
+        self.acq_panel.Signal_run_acquisition.connect(self.run_acquisition)
         self.sig_slm_shown.connect(self._show_slm_slot_in_gui)
 
     def _initial_setup(self):
@@ -269,11 +269,14 @@ class CommandExecutor(QObject):
         """GUI thread: show the number of the SLM slot a task just displayed."""
         self.ctrl_panel.QSpinBox_SLM_Slot.setValue(slot)
 
-    def _record_slot(self, p, slot, fname):
-        """Worker thread. One stack: start the camera, show the slot, wait, fire the trigger
-        sequence, collect up to n_frames, save <folder>/<fname>. Never waits for frames that
-        do not come: after the sequence, at most FRAME_WAIT_S, then the stack is saved as it is."""
-        cam, tb, n = self.devs.camera, self.devs.trg, p["n_frames"]
+    def _record_slot(self, p, slot, fname, frames=None, wait_ms=None):
+        """Worker thread. One stack: start the camera, show the slot, wait (wait_ms, default 20 ms),
+        fire the trigger sequence, collect up to `frames` (default Frame #), save <folder>/<fname>.
+        Never waits for frames that do not come: after the sequence, at most FRAME_WAIT_S, then the
+        stack is saved as it is."""
+        cam, tb = self.devs.camera, self.devs.trg
+        n = int(frames) if frames is not None else p["n_frames"]
+        settle_s = wait_ms / 1000.0 if wait_ms is not None else self.SLM_SETTLE_S
         frame_bytes = 2 * int(p["camera_info"].get("pixels_x") or 2400) * int(p["camera_info"].get("pixels_y") or 2400)
         info = {"slot": slot, "file": fname, "frames_expected": n,
                 "slot_label": (self.slot_patterns.get(slot) or (None,))[0]}
@@ -283,10 +286,12 @@ class CommandExecutor(QObject):
             cam.data.on_update(self.viewer.on_camera_update_from_thread)
         try:
             t0 = time.perf_counter()
-            self.devs.slm.display_pattern(slot)
-            info["t_slm_s"] = time.perf_counter() - t0
-            self.sig_slm_shown.emit(slot)               # slot number in the Ctrl Panel
-            time.sleep(max(0.0, self.SLM_SETTLE_S - (time.perf_counter() - t0 - info["t_slm_s"])))
+            if slot is not None:                        # no slot: leave the SLM as it is, no wait
+                self.devs.slm.display_pattern(slot)
+                info["t_slm_s"] = time.perf_counter() - t0
+                self.sig_slm_shown.emit(slot)           # slot number in the Ctrl Panel
+                time.sleep(max(0.0, settle_s - (time.perf_counter() - t0 - info["t_slm_s"])))
+                info["wait_ms"] = settle_s * 1e3
             info["t_trigger_s"] = time.perf_counter() - t0
             tb.execute(p["seq"], wait=True)
             info["t_trigger_done_s"] = time.perf_counter() - t0
@@ -303,7 +308,7 @@ class CommandExecutor(QObject):
                      "complete": got >= n, "error": summary.get("error")})
         if got < n:
             info["note"] = f"{n - got} frame(s) missing after the trigger sequence; stack saved as it is"
-            self.logg.warning(f"Slot {slot}: {got} of {n} frames; stack saved as it is")
+            self.logg.warning(f"{fname}: {got} of {n} frames; stack saved as it is")
         return info
 
     def acquisition_task(self, p):
@@ -330,13 +335,15 @@ class CommandExecutor(QObject):
                     self.logg.info(f"{p['name']} aborted")
                     break
                 pw = step.get("power_mw")
-                self.sig_progress.emit(f"{p['name']}: slot {step['slot']}"
-                                       + (f", {pw:g} mW" if pw is not None else "") + f" ({i + 1}/{len(p['plan'])})")
+                self.sig_progress.emit(f"{p['name']}: {step['file']} ({i + 1}/{len(p['plan'])})")
+                if step.get("action") is not None:
+                    step["action"](self.devs)
                 if pw is not None and pw != power_now:
                     self.devs.laser.set_modulation_mode(p["lasers"], [pw])
                     power_now = pw
-                info = self._record_slot(p, step["slot"], step["file"])
+                info = self._record_slot(p, step.get("slot"), step["file"], step.get("frames"), step.get("wait_ms"))
                 info["power_mw"] = pw
+                info.update(step.get("info") or {})
                 meta["stacks"].append(info)
                 if not info["complete"]:
                     meta["warnings"].append(f"{step['file']}: {info['frames_received']} of "
@@ -374,42 +381,35 @@ class CommandExecutor(QObject):
         self.vw.dialog.dialog_closed.connect(self._task_abort.set)
         self.run_task(task=lambda: self.acquisition_task(p))
 
-    @pyqtSlot(int, int)
-    def run_sequential(self, first, last):
-        """Acq Panel: one stack per SLM slot from first to last (slot_XX.tif)."""
-        if last < first:
-            self.logg.error(f"Sequential: last slot {last} is before first slot {first}")
+    @pyqtSlot(str, list)
+    def run_acquisition(self, name, values):
+        """Acq Panel Run button of any acquisition in acquisitions.py: build its plan from the
+        panel values, prepare the devices, then run the plan (see acquisition_task)."""
+        acq = ACQUISITIONS[name]
+        try:
+            plan = acq["plan"](*values)
+            if not plan:
+                raise ValueError("the plan has no steps")
+            files = [s_["file"] for s_ in plan]
+            if len(set(files)) != len(files):
+                raise ValueError("two steps have the same file name")
+            p_max = self.ctrl_panel.QDoubleSpinBox_laserpower_473.maximum()
+            if any(s_["power_mw"] is not None and not 0 <= s_["power_mw"] <= p_max for s_ in plan):
+                raise ValueError(f"laser powers must be within 0-{p_max:g} mW")
+            if any(s_.get("frames") is not None and s_["frames"] < 1 for s_ in plan):
+                raise ValueError("frames per stack must be >= 1")
+            if any(s_.get("wait_ms") is not None and s_["wait_ms"] < 0 for s_ in plan):
+                raise ValueError("wait_ms must be >= 0")
+        except Exception as e:
+            self.logg.error(f"{acq['title']}: {e}")
             return
-        p = self.prepare_task("sequential")
+        p = self.prepare_task(name)
         if p is None:
             return
-        p["plan"] = [{"slot": s, "file": f"slot_{s:02d}.tif", "power_mw": None} for s in range(first, last + 1)]
-        p["plan_summary"] = {"slots": list(range(first, last + 1))}
-        self._start_acquisition(p, "Sequential Acquisition")
-
-    @pyqtSlot(int, int, float, float, int)
-    def run_power_ramp(self, first, last, p_first, p_last, n_steps):
-        """Acq Panel: for every SLM slot from first to last, one stack per laser power from p_first
-        to p_last in n_steps steps (slot_XX_power_YY_<P>mW.tif)."""
-        if last < first:
-            self.logg.error(f"Power ramp: last slot {last} is before first slot {first}")
-            return
-        if n_steps < 1:
-            self.logg.error("Power ramp: steps must be >= 1")
-            return
-        powers = [round(float(x), 3) for x in np.linspace(p_first, p_last, n_steps)]
-        p_max = self.ctrl_panel.QDoubleSpinBox_laserpower_473.maximum()
-        if min(powers) < 0 or max(powers) > p_max:
-            self.logg.error(f"Power ramp: powers must be within 0-{p_max:g} mW (got {powers})")
-            return
-        p = self.prepare_task("power_ramp")
-        if p is None:
-            return
-        slots = list(range(first, last + 1))
-        p["plan"] = [{"slot": s, "power_mw": pw, "file": f"slot_{s:02d}_power_{k:02d}_{pw:.2f}mW.tif"}
-                     for s in slots for k, pw in enumerate(powers)]
-        p["plan_summary"] = {"slots": slots, "powers_mw": powers}
-        self._start_acquisition(p, "Power Ramp")
+        p["plan"] = plan
+        p["plan_summary"] = {"parameters": dict(zip([prm.label for prm in acq["params"]], values)),
+                             "n_stacks": len(plan)}
+        self._start_acquisition(p, acq["title"])
 
     CORRECTION_SLOT = 0  # holds the correction pattern; never overwritten by holograms
     FIRST_HOLOGRAM_SLOT = 1
