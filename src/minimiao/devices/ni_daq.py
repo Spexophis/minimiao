@@ -387,11 +387,15 @@ class NIDAQ:
                 self.tasks["digital_out"].start()
                 self._running["digital_out"] = True
             if self._active["photon_counters"]:
+                if self.counter_data is not None:
+                    self.counter_data.new_run()
                 for task in self.tasks["photon_counters"]:
                     task.start()
                 self._running["photon_counters"] = True
                 self.start_photon_count()
             if self._active["analog_in"]:
+                if self.analog_pmt_data is not None:
+                    self.analog_pmt_data.new_run()
                 self.tasks["analog_in"].start()
                 self._running["analog_in"] = True
                 if self.pmt_thread is not None:

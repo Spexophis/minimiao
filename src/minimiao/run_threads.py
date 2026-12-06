@@ -3,6 +3,7 @@
 # Licensed under the MIT License.
 
 
+import itertools
 import threading
 import traceback
 from collections import deque
@@ -100,6 +101,21 @@ class PhotonCountList:
             if self.callback is not None:
                 self.callback(counts, indices, ind)
 
+    def new_run(self):
+        """Call before (re)starting the counter tasks: a restarted counter counts
+        from 0 again and its first sample is trace position 1."""
+        with self.lock:
+            for ind in range(len(self.data_lists)):
+                self.data_lists[ind].append(0)
+                self.count_ends[ind] = 1
+
+    def snapshot(self, ind, n):
+        """Copy of the last ``n`` counts of counter ``ind`` (safe while it is being filled)."""
+        with self.lock:
+            dq = self.count_lists[ind]
+            k = min(n, len(dq))
+            return np.fromiter(itertools.islice(dq, len(dq) - k, None), dtype=np.int64, count=k)
+
     def get_last_element(self, ind):
         c = self.data_lists[ind][-1] if self.data_lists[ind][-1] else None
         return c
@@ -194,6 +210,18 @@ class PMTList:
             if self.callback is not None:
                 self.callback(d, indices, self.slot)
 
+    def new_run(self):
+        """Call before (re)starting the analog input: the next sample is trace position 0."""
+        with self.lock:
+            self.read_end = 0
+
+    def snapshot(self, n):
+        """Copy of the last ``n`` voltages (safe while it is being filled)."""
+        with self.lock:
+            dq = self.data_list
+            k = min(n, len(dq))
+            return np.fromiter(itertools.islice(dq, len(dq) - k, None), dtype=np.float64, count=k)
+
     def get_elements(self):
         return np.array(self.data_list) if self.data_list else None
 
@@ -211,6 +239,7 @@ class PSLiveWorker(QThread):
         self.analog_pmt_dat = analog_pmt_dat
         self.reco = reco
         self.period_ms = max(1, int(1000 / max(float(fps), 0.1)))
+        self.trace_len = 2 ** 16  # samples per trace update (the viewer shows at most 2**16)
         self._running = True
         self._lock = threading.Lock()
 
@@ -244,15 +273,15 @@ class PSLiveWorker(QThread):
                 with self._lock:
                     if self.reco is None:
                         break
-                    img_copy = self.reco.live_rec  # [APD image, PMT image]
-
-                    _empty = deque([0])
+                    # copies: the DAQ threads keep filling the buffers meanwhile
+                    img_copy = [img.copy() for img in self.reco.live_rec]  # [APD image, PMT image]
+                    _empty = np.zeros(1)
                     cnt = self.counter_dat
-                    apd = cnt.count_lists[0] if cnt is not None else _empty
+                    apd = cnt.snapshot(0, self.trace_len) if cnt is not None else _empty
                     if self.analog_pmt_dat is not None:
-                        pmt = self.analog_pmt_dat.data_list
+                        pmt = self.analog_pmt_dat.snapshot(self.trace_len)
                     elif cnt is not None and len(cnt.count_lists) > 1:
-                        pmt = cnt.count_lists[1]
+                        pmt = cnt.snapshot(1, self.trace_len)
                     else:
                         pmt = _empty
 

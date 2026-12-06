@@ -381,8 +381,14 @@ class CommandExecutor(QObject):
         if getattr(self, "task_worker", None) is not None and self.task_worker.isRunning():
             return
         self.task_worker = run_threads.TaskWorker(task=task, n=iteration, parent=parent)
+        self.task_worker.error.connect(self._task_error)
         self.task_worker.finished.connect(self.task_finish)
         self.task_worker.start()
+
+    @pyqtSlot(tuple)
+    def _task_error(self, err):
+        e, tb = err
+        self.logg.error(f"Task failed: {e}\n{tb}")
 
     @pyqtSlot()
     def task_finish(self):
@@ -613,6 +619,7 @@ class CommandExecutor(QObject):
             self.prepare_resolft_scan(prefix)
         except Exception as e:
             self.logg.error(f"Error preparing RESOLFT scanning: {e}")
+            self.finish_resolft_scan()  # lasers off, DAQ tasks released
             return
         try:
             self.devs.daq.run_triggers()
@@ -648,6 +655,7 @@ class CommandExecutor(QObject):
             self.prepare_point_scan(prefix)
         except Exception as e:
             self.logg.error(f"Error preparing point scanning: {e}")
+            self.finish_point_scan()  # lasers off, DAQ tasks released
             return
         try:
             self.devs.daq.run_triggers()
@@ -683,6 +691,7 @@ class CommandExecutor(QObject):
             self.prepare_point_scan(prefix)
         except Exception as e:
             self.logg.error(f"Error preparing point scanning: {e}")
+            self.finish_point_scan_3d()  # lasers off, DAQ tasks released
             return
         try:
             cpz = self.devs.dmi.current_z
@@ -1058,6 +1067,7 @@ class CommandExecutor(QObject):
             self.prepare_sensorless_iteration(mth)
         except Exception as e:
             self.logg.error(f"Prepare sensorless iteration Error: {e}")
+            self.stop_video()  # lasers off, DAQ tasks released
             return
         try:
             mode_start, mode_stop, amp_start, amp_step, amp_step_number = self.ao_panel.get_sensorless_iteration()
