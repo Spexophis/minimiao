@@ -8,7 +8,6 @@ from . import alpao_dm
 from . import cobolt_laser
 from . import ni_daq
 from . import galvo_mirror
-from . import pi_piezo
 
 
 class DeviceManager:
@@ -37,10 +36,6 @@ class DeviceManager:
             self.gvs = galvo_mirror.GalvoWaveform(logg=self.logg)
         except Exception as e:
             self.logg.error(f"{e}")
-        try:
-            self.pz = pi_piezo.PiezoWaveform(logg=self.logg)
-        except Exception as e:
-            self.logg.error(f"{e}")
         self.logg.info("Finish initiating devices")
 
     def close(self):
@@ -54,9 +49,5 @@ class DeviceManager:
             self.logg.error(f"{e}")
         try:
             self.dfm.close()
-        except Exception as e:
-            self.logg.error(f"{e}")
-        try:
-            del self.gvs
         except Exception as e:
             self.logg.error(f"{e}")

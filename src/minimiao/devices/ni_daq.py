@@ -27,7 +27,8 @@ class NIDAQ:
         self._active = {}
         self._running = {}
         self.tasks, self._active, self._running, = self._configure()
-        self.mpd_data = None
+        self.counter_data = None  # [0] APD, [1] digital PMT
+        self.analog_pmt_data = None
         self.acq_threads = []
         self.sample_rate = 50e3
         self.duty_cycle = float(0.5)
@@ -40,8 +41,9 @@ class NIDAQ:
         self.piezo_channels = ["Dev1/ao2"]
         self.digital_output_channels = ["Dev1/port0/line0", "Dev1/port0/line1", "Dev1/port0/line2",
                                         "Dev1/port0/line3", "Dev1/port0/line4", "Dev1/port0/line5"]
-        self.photon_counter_channels = ["/Dev1/ctr0", "/Dev1/ctr1"]
-        self.photon_counter_terminals = ["/Dev1/PFI0", "/Dev1/PFI12", "/Dev1/PFI3"]
+        self.apd_counter = ("/Dev1/ctr0", "/Dev1/PFI0")  # (counter, input terminal)
+        self.pmt_counter = ("/Dev1/ctr1", "/Dev1/PFI3")
+        self.pmt_analog_input = 0  # index into analog_input_channels
         self.pmt_data = None
         self.pmt_thread = None
         self._photon_counter_length = int(2 ** 16)
@@ -196,11 +198,15 @@ class NIDAQ:
                     self.analog_reader = AnalogMultiChannelReader(self.tasks["analog_in"].in_stream)
                 else:
                     self.analog_reader = AnalogSingleChannelReader(self.tasks["analog_in"].in_stream)
-                if 0 in reader_channels:
-                    self.pmt_data = run_threads.PMTList(n_samples)
+                if self.pmt_analog_input in reader_channels:
+                    self.analog_pmt_data = run_threads.PMTList(n_samples, slot=1)
                     if self.mode == nidaqmx.constants.AcquisitionType.CONTINUOUS:
                         self.pmt_thread = run_threads.PMTThread(self)
+                else:
+                    self.analog_pmt_data = None
                 self._active["analog_in"] = True
+            else:
+                self.analog_pmt_data = None
         except nidaqmx.DaqWarning as e:
             self.logg.warning("DaqWarning caught as exception: %s", e)
             try:
@@ -258,18 +264,18 @@ class NIDAQ:
             except AssertionError as ae:
                 self.logg.error("Assertion Error: %s", ae)
 
-    def prepare_photon_counter(self, cl: list):
+    def prepare_photon_counter(self, digital_pmt: bool):
+        counters = [self.apd_counter] + ([self.pmt_counter] if digital_pmt else [])
         self.tasks["photon_counters"] = []
         self.acq_threads = []
-        for i in range(len(cl)):
+        for i in range(len(counters)):
             tsk_name = f"photon_counter_{i}"
             self.tasks["photon_counters"].append(nidaqmx.Task(tsk_name))
             self.acq_threads.append(run_threads.PhotonCountThread(self, i))
-        self.mpd_data = run_threads.PhotonCountList(len(cl), self.photon_counter_length)
-        for n, tsk in enumerate(self.tasks["photon_counters"]):
-            c = tsk.ci_channels.add_ci_count_edges_chan(counter=self.photon_counter_channels[n],
-                                                        edge=Edge.RISING)
-            c.ci_count_edges_term = self.photon_counter_terminals[cl[n]]
+        self.counter_data = run_threads.PhotonCountList(len(counters), self.photon_counter_length)
+        for tsk, (counter, terminal) in zip(self.tasks["photon_counters"], counters):
+            c = tsk.ci_channels.add_ci_count_edges_chan(counter=counter, edge=Edge.RISING)
+            c.ci_count_edges_term = terminal
             c.ci_data_xfer_mech = DataTransferActiveTransferMode.DMA
             tsk.timing.cfg_samp_clk_timing(rate=self.sample_rate, source="/Dev1/PFI2",
                                            active_edge=Edge.RISING, sample_mode=self.mode,
@@ -279,8 +285,12 @@ class NIDAQ:
 
     def clear_photon_counter(self):
         self.acq_threads = []
-        self.mpd_data = None
+        self.counter_data = None
         self._active["photon_counters"] = False
+
+    def clear_detector_data(self):
+        self.counter_data = None
+        self.analog_pmt_data = None
 
     def start_photon_count(self):
         for acq in self.acq_threads:
@@ -314,16 +324,11 @@ class NIDAQ:
     def get_photon_counts(self, ind):
         try:
             avail = self.tasks["photon_counters"][ind].in_stream.avail_samp_per_chan
-            # total = self.tasks["photon_counters"][ind].in_stream.total_samp_per_chan_acquired
             if avail > 0:
                 counts = self.tasks["photon_counters"][ind].read(number_of_samples_per_channel=avail, timeout=0.0)
-                self.mpd_data.add_element(counts, avail, ind)
+                self.counter_data.add_element(counts, avail, ind)
         except nidaqmx.DaqWarning as e:
             self.logg.error("DAQ read error %s: %s", e.error_code, e)
-
-    def get_data(self):
-        edg_num, count_data = self.mpd_data.get_elements()
-        return count_data
 
     def start_pmt_read(self):
         if self.pmt_thread:
@@ -352,7 +357,7 @@ class NIDAQ:
                     pmt_ch = np.empty(avail, dtype=np.float64)
                     self.analog_reader.read_many_sample(pmt_ch, number_of_samples_per_channel=avail, timeout=0.)
                     pmt_ch = - pmt_ch
-                self.pmt_data.add_element(pmt_ch.tolist(), avail)
+                self.analog_pmt_data.add_element(pmt_ch.tolist(), avail)
         except nidaqmx.DaqWarning as e:
             self.logg.error("PMT read error %s: %s", e.error_code, e)
 
@@ -389,9 +394,9 @@ class NIDAQ:
                         self.tasks["analog_in"].wait_until_done(WAIT_INFINITELY)
                         self.analog_reader.read_many_sample(data=self.analog_data,
                                                             number_of_samples_per_channel=READ_ALL_AVAILABLE)
-                        if self.pmt_data is not None:
+                        if self.analog_pmt_data is not None:
                             pmt_ch = -self.analog_data[0]
-                            self.pmt_data.add_element(pmt_ch.tolist(), pmt_ch.shape[0])
+                            self.analog_pmt_data.add_element(pmt_ch.tolist(), pmt_ch.shape[0])
                     if self._active["photon_counters"] and self._running["photon_counters"]:
                         for task in self.tasks["photon_counters"]:
                             task.wait_until_done(WAIT_INFINITELY)

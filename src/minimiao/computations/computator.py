@@ -4,7 +4,7 @@
 
 
 from minimiao import logger
-from . import image_reconstructions, trigger_generator
+from . import image_reconstructions, trigger_generator, labeling_measurement
 
 
 class ComputationManager:
@@ -14,6 +14,6 @@ class ComputationManager:
         self.logg = logg or logger.setup_logging()
         self.data_folder = path
         self.rec = image_reconstructions.ImgRecon(logg=self.logg)
-        self.trg = trigger_generator.TriggerSequence(galvo=self.dev.gvs,
-                                                     piezo=self.dev.pz,
-                                                     logg=self.logg)
+        self.trg = trigger_generator.TriggerSequence(galvo=self.dev.gvs, logg=self.logg)
+        self.lbl = labeling_measurement.LabellingMeasurement(logg=self.logg)
+        self.lbl_rec = image_reconstructions.ImgRecon(logg=self.logg)

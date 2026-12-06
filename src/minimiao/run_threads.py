@@ -167,7 +167,8 @@ class PMTThread(threading.Thread):
 
 class PMTList:
 
-    def __init__(self, max_length):
+    def __init__(self, max_length, slot=1):
+        self.slot = slot
         self.data_list = deque(maxlen=max_length)
         self.ind_list = deque(maxlen=max_length)
         self.read_start = 0
@@ -189,7 +190,7 @@ class PMTList:
                 indices = np.concatenate((np.arange(self.read_start, self.read_len), np.arange(self.read_end)))
             self.ind_list.extend(indices.tolist())
             if self.callback is not None:
-                self.callback(d, list(indices), 0)
+                self.callback(d, list(indices), self.slot)
 
     def get_elements(self):
         return np.array(self.data_list) if self.data_list else None
@@ -201,14 +202,12 @@ class PMTList:
 class PSLiveWorker(QThread):
     psr_ready = pyqtSignal(object, object)
     psr_new = pyqtSignal()
-    pmt_ready = pyqtSignal(object)
 
-    def __init__(self, reco, mpd_dat=None, pmt_dat=None, dn=None, fps=10, parent=None):
+    def __init__(self, reco, counter_dat=None, analog_pmt_dat=None, fps=10, parent=None):
         super().__init__(parent)
-        self.mpd_dat = mpd_dat
-        self.pmt_dat = pmt_dat
+        self.counter_dat = counter_dat
+        self.analog_pmt_dat = analog_pmt_dat
         self.reco = reco
-        self.dn = dn or [2, 2]
         self.period_ms = max(1, int(1000 / max(float(fps), 0.1)))
         self._running = True
         self._lock = threading.Lock()
@@ -223,11 +222,17 @@ class PSLiveWorker(QThread):
 
         self.clear_data()
 
+    def set_sources(self, counter_dat=None, analog_pmt_dat=None):
+        """Point the worker at new data buffers (e.g. next acquisition repetition)."""
+        with self._lock:
+            self.counter_dat = counter_dat
+            self.analog_pmt_dat = analog_pmt_dat
+
     def clear_data(self):
         """Release references to large data objects"""
         with self._lock:
-            self.mpd_dat = None
-            self.pmt_dat = None
+            self.counter_dat = None
+            self.analog_pmt_dat = None
             self.reco = None
 
     def run(self):
@@ -237,25 +242,19 @@ class PSLiveWorker(QThread):
                 with self._lock:
                     if self.reco is None:
                         break
-                    img_copy = self.reco.live_rec   # [slot0_img, slot1_img]
+                    img_copy = self.reco.live_rec  # [APD image, PMT image]
 
-                    # Build [slot0_counts, slot1_counts]
                     _empty = deque([0])
-                    # Slot 0
-                    if self.dn[0] == 0 and self.mpd_dat is not None:
-                        slot0 = self.mpd_dat.count_lists[0]
-                    elif self.dn[0] == 1 and self.pmt_dat is not None:
-                        slot0 = self.pmt_dat.data_list
+                    cnt = self.counter_dat
+                    apd = cnt.count_lists[0] if cnt is not None else _empty
+                    if self.analog_pmt_dat is not None:
+                        pmt = self.analog_pmt_dat.data_list
+                    elif cnt is not None and len(cnt.count_lists) > 1:
+                        pmt = cnt.count_lists[1]
                     else:
-                        slot0 = _empty
-                    # Slot 1 — hardware counter index is 1 if spot0 is MPD, else 0
-                    mpd_idx1 = 1 if self.dn[0] == 0 else 0
-                    if self.dn[1] in (0, 1) and self.mpd_dat is not None:
-                        slot1 = self.mpd_dat.count_lists[mpd_idx1]
-                    else:
-                        slot1 = _empty
+                        pmt = _empty
 
-                self.psr_ready.emit(img_copy, [slot0, slot1])
+                self.psr_ready.emit(img_copy, [apd, pmt])
                 self.psr_new.emit()
         except Exception as e:
             import logging
