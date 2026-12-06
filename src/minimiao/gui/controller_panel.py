@@ -193,10 +193,8 @@ class ControlPanel(QWidget):
         self.QDoubleSpinBox_ttl_stop_off_488 = cw.DoubleSpinBoxWidget(0, 50, 0.001, 5, 0.032)
         self.QDoubleSpinBox_ttl_start_read_488 = cw.DoubleSpinBoxWidget(0, 50, 0.001, 5, 0.008)
         self.QDoubleSpinBox_ttl_stop_read_488 = cw.DoubleSpinBoxWidget(0, 50, 0.001, 5, 0.032)
-        self.QDoubleSpinBox_ttl_start_mpd_h = cw.DoubleSpinBoxWidget(0, 50, 0.001, 5, 0.008)
-        self.QDoubleSpinBox_ttl_stop_mpd_h = cw.DoubleSpinBoxWidget(0, 50, 0.001, 5, 0.032)
-        self.QDoubleSpinBox_ttl_start_mpd_v = cw.DoubleSpinBoxWidget(0, 50, 0.001, 5, 0.008)
-        self.QDoubleSpinBox_ttl_stop_mpd_v = cw.DoubleSpinBoxWidget(0, 50, 0.001, 5, 0.032)
+        self.QDoubleSpinBox_ttl_start_apd = cw.DoubleSpinBoxWidget(0, 50, 0.001, 5, 0.008)
+        self.QDoubleSpinBox_ttl_stop_apd = cw.DoubleSpinBoxWidget(0, 50, 0.001, 5, 0.032)
         self.QDoubleSpinBox_ttl_start_pmt = cw.DoubleSpinBoxWidget(0, 50, 0.001, 5, 0.008)
         self.QDoubleSpinBox_ttl_stop_pmt = cw.DoubleSpinBoxWidget(0, 50, 0.001, 5, 0.032)
 
@@ -212,18 +210,15 @@ class ControlPanel(QWidget):
         daq_scroll_layout.addWidget(cw.LabelWidget(str('DO#1 - L488')), 0, 3, 1, 1)
         daq_scroll_layout.addWidget(self.QDoubleSpinBox_ttl_start_off_488, 1, 3, 1, 1)
         daq_scroll_layout.addWidget(self.QDoubleSpinBox_ttl_stop_off_488, 2, 3, 1, 1)
-        daq_scroll_layout.addWidget(cw.LabelWidget(str('DO#3 - L488')), 0, 5, 1, 1)
+        daq_scroll_layout.addWidget(cw.LabelWidget(str('DO#2 - L488')), 0, 5, 1, 1)
         daq_scroll_layout.addWidget(self.QDoubleSpinBox_ttl_start_read_488, 1, 5, 1, 1)
         daq_scroll_layout.addWidget(self.QDoubleSpinBox_ttl_stop_read_488, 2, 5, 1, 1)
-        daq_scroll_layout.addWidget(cw.LabelWidget(str('DO#4 - MPD_0')), 0, 6, 1, 1)
-        daq_scroll_layout.addWidget(self.QDoubleSpinBox_ttl_start_mpd_h, 1, 6, 1, 1)
-        daq_scroll_layout.addWidget(self.QDoubleSpinBox_ttl_stop_mpd_h, 2, 6, 1, 1)
-        daq_scroll_layout.addWidget(cw.LabelWidget(str('DO#5 - MPD_1')), 0, 8, 1, 1)
-        daq_scroll_layout.addWidget(self.QDoubleSpinBox_ttl_start_mpd_v, 1, 8, 1, 1)
-        daq_scroll_layout.addWidget(self.QDoubleSpinBox_ttl_stop_mpd_v, 2, 8, 1, 1)
-        daq_scroll_layout.addWidget(cw.LabelWidget(str('PMT')), 0, 9, 1, 1)
-        daq_scroll_layout.addWidget(self.QDoubleSpinBox_ttl_start_pmt, 1, 9, 1, 1)
-        daq_scroll_layout.addWidget(self.QDoubleSpinBox_ttl_stop_pmt, 2, 9, 1, 1)
+        daq_scroll_layout.addWidget(cw.LabelWidget(str('DO#3 - APD')), 0, 6, 1, 1)
+        daq_scroll_layout.addWidget(self.QDoubleSpinBox_ttl_start_apd, 1, 6, 1, 1)
+        daq_scroll_layout.addWidget(self.QDoubleSpinBox_ttl_stop_apd, 2, 6, 1, 1)
+        daq_scroll_layout.addWidget(cw.LabelWidget(str('PMT Gate')), 0, 7, 1, 1)
+        daq_scroll_layout.addWidget(self.QDoubleSpinBox_ttl_start_pmt, 1, 7, 1, 1)
+        daq_scroll_layout.addWidget(self.QDoubleSpinBox_ttl_stop_pmt, 2, 7, 1, 1)
 
         group_layout = QVBoxLayout(group)
         group_layout.addWidget(daq_scroll_area)
@@ -234,8 +229,7 @@ class ControlPanel(QWidget):
         group = cw.GroupWidget()
         acq_scroll_area, acq_scroll_layout = cw.create_scroll_area("G")
 
-        self.QComboBox_imaging_detector_0 = cw.ComboBoxWidget(list_items=["MPD_0", "PMT_0", "None"])
-        self.QComboBox_imaging_detector_1 = cw.ComboBoxWidget(list_items=["MPD_1", "PMT_1", "None"])
+        self.QComboBox_pmt_mode = cw.ComboBoxWidget(list_items=["Digital PMT", "Analog PMT", "None"])
         self.QComboBox_live_modes = cw.ComboBoxWidget(list_items=["RESOLFT Scan", "Point Scan"])
         self.QPushButton_video = cw.PushButtonWidget("Video", checkable=True)
         self.QPushButton_save_live_timing_presets = cw.PushButtonWidget("Save Live TTLs")
@@ -246,9 +240,9 @@ class ControlPanel(QWidget):
         self.QPushButton_acquire = cw.PushButtonWidget('Acquire')
         self.QPushButton_save_acquisition_timing_presets = cw.PushButtonWidget("Save Acq TTLs")
 
-        acq_scroll_layout.addWidget(cw.LabelWidget(str('Detector')), 0, 0, 1, 1)
-        acq_scroll_layout.addWidget(self.QComboBox_imaging_detector_0, 1, 0, 1, 1)
-        acq_scroll_layout.addWidget(self.QComboBox_imaging_detector_1, 2, 0, 1, 1)
+        acq_scroll_layout.addWidget(cw.LabelWidget(str('Detectors')), 0, 0, 1, 1)
+        acq_scroll_layout.addWidget(cw.LabelWidget(str('APD')), 1, 0, 1, 1)
+        acq_scroll_layout.addWidget(self.QComboBox_pmt_mode, 2, 0, 1, 1)
         acq_scroll_layout.addWidget(cw.LabelWidget(str('Live Modes')), 0, 1, 1, 1)
         acq_scroll_layout.addWidget(self.QComboBox_live_modes, 1, 1, 1, 1)
         acq_scroll_layout.addWidget(self.QPushButton_save_live_timing_presets, 2, 1, 1, 1)
@@ -397,21 +391,32 @@ class ControlPanel(QWidget):
     def reset_daq(self):
         self.Signal_daq_reset.emit()
 
-    def get_detector(self):
-        return [self.QComboBox_imaging_detector_0.currentIndex(), self.QComboBox_imaging_detector_1.currentIndex()]
+    def get_pmt_mode(self):
+        """PMT read-out: "Digital PMT" (photon counter), "Analog PMT" (analog input)
+        or "None" (PMT not used)."""
+        return self.QComboBox_pmt_mode.currentText()
+
+    def is_digital_pmt(self):
+        return self.QComboBox_pmt_mode.currentIndex() == 0
+
+    def is_analog_pmt(self):
+        return self.QComboBox_pmt_mode.currentIndex() == 1
+
+    def pmt_enabled(self):
+        return self.QComboBox_pmt_mode.currentIndex() != 2
 
     def get_digital_parameters(self):
         digital_starts = [self.QDoubleSpinBox_ttl_start_on_405.value(),
                           self.QDoubleSpinBox_ttl_start_off_488.value(),
                           self.QDoubleSpinBox_ttl_start_read_488.value(),
-                          self.QDoubleSpinBox_ttl_start_mpd_h.value(),
-                          self.QDoubleSpinBox_ttl_start_mpd_v.value(),
+                          self.QDoubleSpinBox_ttl_start_apd.value(),
+                          0.0,  # channel 4 unused
                           self.QDoubleSpinBox_ttl_start_pmt.value()]
         digital_ends = [self.QDoubleSpinBox_ttl_stop_on_405.value(),
                         self.QDoubleSpinBox_ttl_stop_off_488.value(),
                         self.QDoubleSpinBox_ttl_stop_read_488.value(),
-                        self.QDoubleSpinBox_ttl_stop_mpd_h.value(),
-                        self.QDoubleSpinBox_ttl_stop_mpd_v.value(),
+                        self.QDoubleSpinBox_ttl_stop_apd.value(),
+                        0.0,  # channel 4 unused
                         self.QDoubleSpinBox_ttl_stop_pmt.value()]
         return digital_starts, digital_ends
 
@@ -499,10 +504,11 @@ class ControlPanel(QWidget):
         self.QDoubleSpinBox_ttl_stop_off_488.setValue(values.get("QDoubleSpinBox_ttl_stop_off_488", 0))
         self.QDoubleSpinBox_ttl_start_read_488.setValue(values.get("QDoubleSpinBox_ttl_start_read_488", 0))
         self.QDoubleSpinBox_ttl_stop_read_488.setValue(values.get("QDoubleSpinBox_ttl_stop_read_488", 0))
-        self.QDoubleSpinBox_ttl_start_mpd_h.setValue(values.get("QDoubleSpinBox_ttl_start_mpd_h", 0))
-        self.QDoubleSpinBox_ttl_stop_mpd_h.setValue(values.get("QDoubleSpinBox_ttl_stop_mpd_h", 0))
-        self.QDoubleSpinBox_ttl_start_mpd_v.setValue(values.get("QDoubleSpinBox_ttl_start_mpd_v", 0))
-        self.QDoubleSpinBox_ttl_stop_mpd_v.setValue(values.get("QDoubleSpinBox_ttl_stop_mpd_v", 0))
+        # presets saved before the APD/PMT change stored the APD window as "mpd_h"
+        self.QDoubleSpinBox_ttl_start_apd.setValue(
+            values.get("QDoubleSpinBox_ttl_start_apd", values.get("QDoubleSpinBox_ttl_start_mpd_h", 0)))
+        self.QDoubleSpinBox_ttl_stop_apd.setValue(
+            values.get("QDoubleSpinBox_ttl_stop_apd", values.get("QDoubleSpinBox_ttl_stop_mpd_h", 0)))
         self.QDoubleSpinBox_ttl_start_pmt.setValue(values.get("QDoubleSpinBox_ttl_start_pmt", 0))
         self.QDoubleSpinBox_ttl_stop_pmt.setValue(values.get("QDoubleSpinBox_ttl_stop_pmt", 0))
 
@@ -522,10 +528,8 @@ class ControlPanel(QWidget):
                 "QDoubleSpinBox_ttl_stop_off_488": self.QDoubleSpinBox_ttl_stop_off_488.value(),
                 "QDoubleSpinBox_ttl_start_read_488": self.QDoubleSpinBox_ttl_start_read_488.value(),
                 "QDoubleSpinBox_ttl_stop_read_488": self.QDoubleSpinBox_ttl_stop_read_488.value(),
-                "QDoubleSpinBox_ttl_start_mpd_h": self.QDoubleSpinBox_ttl_start_mpd_h.value(),
-                "QDoubleSpinBox_ttl_stop_mpd_h": self.QDoubleSpinBox_ttl_stop_mpd_h.value(),
-                "QDoubleSpinBox_ttl_start_mpd_v": self.QDoubleSpinBox_ttl_start_mpd_v.value(),
-                "QDoubleSpinBox_ttl_stop_mpd_v": self.QDoubleSpinBox_ttl_stop_mpd_v.value(),
+                "QDoubleSpinBox_ttl_start_apd": self.QDoubleSpinBox_ttl_start_apd.value(),
+                "QDoubleSpinBox_ttl_stop_apd": self.QDoubleSpinBox_ttl_stop_apd.value(),
                 "QDoubleSpinBox_ttl_start_pmt": self.QDoubleSpinBox_ttl_start_pmt.value(),
                 "QDoubleSpinBox_ttl_stop_pmt": self.QDoubleSpinBox_ttl_stop_pmt.value(),
             }

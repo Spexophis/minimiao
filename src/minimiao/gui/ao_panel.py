@@ -87,7 +87,7 @@ class AOPanel(QWidget):
         self.QSpinBox_zernike_mode_stop = cw.SpinBoxWidget(1, 64, 1, 10)
         self.QDoubleSpinBox_zernike_mode_amps_start = cw.DoubleSpinBoxWidget(-50, 50, 0.005, 3, -0.01)
         self.QDoubleSpinBox_zernike_mode_amps_step = cw.DoubleSpinBoxWidget(-50, 50, 0.005, 3, 0.01)
-        self.QComboBox_img_src = cw.ComboBoxWidget(list_items=['MPD', 'PMT'], length=64)
+        self.QComboBox_img_src = cw.ComboBoxWidget(list_items=['APD', 'PMT'], length=64)
         self.QComboBox_metric = cw.ComboBoxWidget(list_items=['Max(Intensity)', 'Sum(Intensity)',
                                                               "GaussPeak(Intensity)", "GaussSum(Intensity)"])
         self.QPushButton_sensorless_run = cw.PushButtonWidget('Run AO')

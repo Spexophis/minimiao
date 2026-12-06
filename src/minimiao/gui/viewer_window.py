@@ -93,13 +93,13 @@ class LiveViewer(QWidget):
     def _create_plot_0_widget(self):
         layout_plot_0 = QGridLayout()
 
-        self.QComboBox_plot_selection_0 = cw.ComboBoxWidget(list_items=["MPD #0", "PMT", "Empty"], length=80)
+        self.QLabel_detector_0 = cw.LabelWidget(str('APD'))
         self.btn_profile_0 = cw.PushButtonWidget("Photon Trace", checkable=True, checked=False)
 
         top_bar_0 = QWidget()
         top_bar_layout_0 = QHBoxLayout(top_bar_0)
         top_bar_layout_0.setContentsMargins(0, 0, 0, 0)
-        top_bar_layout_0.addWidget(self.QComboBox_plot_selection_0)
+        top_bar_layout_0.addWidget(self.QLabel_detector_0)
         top_bar_layout_0.addWidget(self.btn_profile_0)
         top_bar_layout_0.addStretch()
 
@@ -144,13 +144,13 @@ class LiveViewer(QWidget):
     def _create_plot_1_widget(self):
         layout_plot_1 = QGridLayout()
 
-        self.QComboBox_plot_selection_1 = cw.ComboBoxWidget(list_items=["MPD #1", "PMT", "Empty"], length=80)
+        self.QLabel_detector_1 = cw.LabelWidget(str('PMT'))
         self.btn_profile_1 = cw.PushButtonWidget("Photon Trace", checkable=True, checked=False)
 
         top_bar_1 = QWidget()
         top_bar_layout_1 = QHBoxLayout(top_bar_1)
         top_bar_layout_1.setContentsMargins(0, 0, 0, 0)
-        top_bar_layout_1.addWidget(self.QComboBox_plot_selection_1)
+        top_bar_layout_1.addWidget(self.QLabel_detector_1)
         top_bar_layout_1.addWidget(self.btn_profile_1)
         top_bar_layout_1.addStretch()
 
@@ -340,9 +340,11 @@ class LiveViewer(QWidget):
         plot_widget.setLabel('left', 'Intensity')
         plot_widget.plot(positions, profile, pen=pg.mkPen(color='c', width=1))
 
-    def set_plots(self, ps):
-        self.QComboBox_plot_selection_0.setCurrentIndex(ps[0])
-        self.QComboBox_plot_selection_1.setCurrentIndex(ps[1])
+    def set_plots(self, pmt_mode: str):
+        """graph_plot_0 always shows the APD, graph_plot_1 the PMT (digital or
+        analog); with PMT "None" graph_plot_1 stays empty."""
+        self.QLabel_detector_0.setText("APD")
+        self.QLabel_detector_1.setText("No PMT" if pmt_mode == "None" else pmt_mode)
 
     def plot_trace(self, y, x=None, overlay=False):
         y = np.asarray(y)

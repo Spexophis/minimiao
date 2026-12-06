@@ -10,21 +10,28 @@ from minimiao import logger
 
 
 class ImgRecon:
+    """Point-scan reconstruction for the two detector slots:
+    slot 0 = APD, slot 1 = PMT (digital counts or analog voltage).
+
+    Each slot has its own detection gate (its TTL window) and therefore its
+    own number of gated samples per pixel.
+    """
+    N_SLOTS = 2
 
     def __init__(self, logg=None):
         self.logg = logg or logger.setup_logging()
 
         self._scan_gate_len = 1024
-        self._point_scan_gate_mask = np.zeros(self._scan_gate_len, dtype=bool)
+        self._gate_masks = [np.zeros(self._scan_gate_len, dtype=bool) for _ in range(self.N_SLOTS)]
         self._off_gate_len = 1024
         self._switch_off_gate_mask = np.zeros(self._off_gate_len, dtype=bool)
 
         self.point_scan_n_pixels = 0
         self.point_scan_n_lines = 0
-        self.point_scan_dwell_samples = 0
+        self.point_scan_dwell_samples = [0] * self.N_SLOTS
         self.point_scan_off_samples = 0
-        self._expected = 0
-
+        self._expected = [0] * self.N_SLOTS
+        # RESOLFT: fixed per-pixel cycle length and per-line padding (flyback)
         self.pixel_cycle_samples = None
         self.pixel_line_pad = 0
 
@@ -35,8 +42,9 @@ class ImgRecon:
         self.lock = threading.Lock()
 
     @property
-    def point_scan_gate_mask(self) -> np.ndarray:
-        return self._point_scan_gate_mask
+    def point_scan_gate_mask(self) -> list:
+        """Per-slot gate masks (already shifted by the 1-sample counter latency)."""
+        return self._gate_masks
 
     @property
     def switch_off_gate_mask(self) -> np.ndarray:
@@ -48,9 +56,17 @@ class ImgRecon:
 
     @point_scan_gate_mask.setter
     def point_scan_gate_mask(self, gate_mask) -> None:
+        """A 1D gate applies to both slots; a 2D gate gives one row per slot
+        (row 0 APD, row 1 PMT)."""
         gate_mask = np.asarray(gate_mask, dtype=bool)
-        self._point_scan_gate_mask = np.roll(gate_mask, 1)
-        self._rebuild_scan_gate_cache()
+        if gate_mask.ndim == 1:
+            rows = [gate_mask] * self.N_SLOTS
+        else:
+            if gate_mask.shape[0] != self.N_SLOTS:
+                raise ValueError(f"Expected {self.N_SLOTS} gate rows, got {gate_mask.shape[0]}")
+            rows = list(gate_mask)
+        self._gate_masks = [np.roll(g, 1) for g in rows]
+        self._scan_gate_len = int(self._gate_masks[0].shape[0])
 
     @switch_off_gate_mask.setter
     def switch_off_gate_mask(self, gate_mask) -> None:
@@ -58,73 +74,88 @@ class ImgRecon:
         self._switch_off_gate_mask = np.roll(gate_mask, 1)
         self._rebuild_off_gate_cache()
 
-    def set_point_scan_params(self, n_lines: int, n_pixels: int, dwell_samples: int) -> None:
+    def set_point_scan_params(self, n_lines: int, n_pixels: int, dwell_samples) -> None:
+        """``dwell_samples``: gated samples per pixel, one int for both slots or
+        one per slot [APD, PMT]."""
         self.point_scan_n_lines = int(n_lines)
         self.point_scan_n_pixels = int(n_pixels)
-        self.point_scan_dwell_samples = int(dwell_samples)
+        if np.ndim(dwell_samples) == 0:
+            dwell_samples = [dwell_samples] * self.N_SLOTS
+        self.point_scan_dwell_samples = [int(d) for d in dwell_samples]
         self._rebuild_expected()
         self.pixel_cycle_samples = None
         self.pixel_line_pad = 0
 
     def set_pixel_cycle(self, cycle_samples: int, line_pad: int = 0) -> None:
+        """Declare that each pixel is one fixed cycle of ``cycle_samples``
+        samples, with ``line_pad`` extra samples at the end of every line
+        (RESOLFT galvo scan). Call after ``set_point_scan_params``."""
         self.pixel_cycle_samples = int(cycle_samples)
         self.pixel_line_pad = int(line_pad)
 
-    def _rebuild_scan_gate_cache(self) -> None:
-        m = self._point_scan_gate_mask
-        self._scan_gate_len = int(m.shape[0])
-        
     def _rebuild_off_gate_cache(self) -> None:
         n = self._switch_off_gate_mask
         self._off_gate_len = int(n.shape[0])
 
     def _rebuild_expected(self) -> None:
-        self._expected = int(self.point_scan_n_lines) * int(self.point_scan_n_pixels) * int(
-            self.point_scan_dwell_samples)
+        n_px = int(self.point_scan_n_lines) * int(self.point_scan_n_pixels)
+        self._expected = [n_px * d for d in self.point_scan_dwell_samples]
 
-    def prepare_point_scan_live_recon(self, n=2):
-        self.live_counts = [np.zeros(self._scan_gate_len, dtype=np.float32) for _ in range(n)]
-        self.live_rec = [np.zeros((self.point_scan_n_lines, self.point_scan_n_pixels), dtype=np.float32) for _ in
-                         range(n)]
-        self._reshape_buffer = [
-            np.zeros((self.point_scan_n_lines, self.point_scan_n_pixels, self.point_scan_dwell_samples),
-                     dtype=np.float32) for _ in range(n)]
+    def prepare_point_scan_live_recon(self):
+        ny, nx = self.point_scan_n_lines, self.point_scan_n_pixels
+        self.live_counts = [np.zeros(self._scan_gate_len, dtype=np.float32) for _ in range(self.N_SLOTS)]
+        self.live_rec = [np.zeros((ny, nx), dtype=np.float32) for _ in range(self.N_SLOTS)]
+        self._reshape_buffer = [np.zeros((ny, nx, d), dtype=np.float32) for d in self.point_scan_dwell_samples]
+
+    def _gated(self, ind):
+        """Gated samples of slot ``ind`` reshaped to (lines, pixels, dwell), or None."""
+        per_on = self.live_counts[ind][self._gate_masks[ind]]
+        if per_on.size != self._expected[ind]:
+            self.logg.error(f"Slot {ind}: gate-on samples = {per_on.size}, expected {self._expected[ind]}. ")
+            return None
+        return per_on.reshape(self.point_scan_n_lines, self.point_scan_n_pixels,
+                              self.point_scan_dwell_samples[ind])
 
     def point_scan_live_recon(self, photon_counts, ind_list, ind, bi_direction: bool = False):
+        """Add new samples of slot ``ind`` (0 APD, 1 PMT) at trace positions
+        ``ind_list`` and update that slot's image."""
         with self.lock:
             if photon_counts.shape[0] == len(ind_list):
                 self.live_counts[ind][ind_list] = photon_counts
-                gate = self._point_scan_gate_mask
-                per_on = self.live_counts[ind][gate]
-
-                if per_on.size != self._expected:
-                    self.logg.error(f"Gate-on samples = {per_on.size}, expected {self._expected}. ")
-                else:
-                    self._reshape_buffer[ind][:] = per_on.reshape(
-                        self.point_scan_n_lines,
-                        self.point_scan_n_pixels,
-                        self.point_scan_dwell_samples
-                    )
+                stack = self._gated(ind)
+                if stack is not None:
+                    self._reshape_buffer[ind][:] = stack
                     np.sum(self._reshape_buffer[ind], axis=2, out=self.live_rec[ind])
-
                     if bi_direction:
                         self.live_rec[ind][1::2] = self.live_rec[ind][1::2, ::-1]
-
             else:
                 self.logg.error(f"photon counts = {len(photon_counts)}, indices {len(ind_list)}. ")
 
     def point_scan_count_stack(self, ind):
+        """Per-pixel traces of the last point scan for slot ``ind``.
+
+        Returns an array of shape (dwell_samples, n_lines, n_pixels): each 2D
+        slice has the same layout as the reconstructed image and the first
+        axis is the trace (gated samples) of every pixel, so
+        ``stack.sum(axis=0)`` equals ``live_rec[ind]``. Returns None if the
+        gated sample count does not match the scan geometry.
+        """
         with self.lock:
-            per_on = self.live_counts[ind][self._point_scan_gate_mask]
-            if per_on.size != self._expected:
-                self.logg.error(f"Gate-on samples = {per_on.size}, expected {self._expected}. ")
+            stack = self._gated(ind)
+            if stack is None:
                 return None
-            stack = per_on.reshape(self.point_scan_n_lines,
-                                   self.point_scan_n_pixels,
-                                   self.point_scan_dwell_samples)
             return np.ascontiguousarray(np.moveaxis(stack, 2, 0))
 
     def point_scan_cycle_stack(self, ind):
+        """Full per-pixel count cycle of the last RESOLFT scan for slot ``ind``.
+
+        Returns an array of shape (cycle_samples, n_lines, n_pixels): each 2D
+        slice has the image layout and the first axis is the complete count
+        trace of one pixel cycle (switching, readout and galvo step), aligned
+        sample-for-sample with one cycle of the digital triggers. The
+        line-end flyback samples are dropped. Returns None if no cycle is set
+        or the trace length does not match the scan geometry.
+        """
         c = self.pixel_cycle_samples
         if not c:
             return None

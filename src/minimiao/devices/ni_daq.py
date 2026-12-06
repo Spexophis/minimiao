@@ -44,7 +44,6 @@ class NIDAQ:
         self.apd_counter = ("/Dev1/ctr0", "/Dev1/PFI0")  # (counter, input terminal)
         self.pmt_counter = ("/Dev1/ctr1", "/Dev1/PFI3")
         self.pmt_analog_input = 0  # index into analog_input_channels
-        self.pmt_data = None
         self.pmt_thread = None
         self._photon_counter_length = int(2 ** 16)
 

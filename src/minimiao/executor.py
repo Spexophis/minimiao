@@ -38,7 +38,6 @@ class CommandExecutor(QObject):
         self._set_signal_executions()
         self._initial_setup()
         self.lasers = []
-        self.detector = {0: [0, 1], 1: [0, 2]}
         self.task_worker = None
         self._batch = None
         self._acq_live = False
@@ -60,8 +59,8 @@ class CommandExecutor(QObject):
         # Acquisitions
         self.ctrl_panel.Signal_video.connect(self.video)
         self.ctrl_panel.Signal_data_acquire.connect(self.data_acquisition)
-        self.sig_acq_live.connect(self.update_acquisition_live_view)
         self.psv.connect(self.save_scan)
+        self.sig_acq_live.connect(self.update_acquisition_live_view)
         self.sig_plt.connect(self.plot_curve)
         # Deformable Mirror
         self.ao_panel.Signal_set_zernike.connect(self.set_zernike)
@@ -213,6 +212,8 @@ class CommandExecutor(QObject):
 
     def update_trigger_parameters(self):
         try:
+            # without a PMT its TTL window does not set the pixel cycle length
+            self.trg.pmt_enabled = self.ctrl_panel.pmt_enabled()
             self.update_digital_timings()
             self.update_galvo_scanner()
             self.update_piezo_scanner()
@@ -220,87 +221,73 @@ class CommandExecutor(QObject):
         except Exception as e:
             self.logg.error(f"Trigger Error: {e}")
 
+    # ------------------------------------------------------------------
+    # Detectors
+    #   slot 0 / graph_plot_0: the APD, photon counter 0 (DO line 3 enables it,
+    #                          detection window = APD TTL)
+    #   slot 1 / graph_plot_1: the PMT, either photon counter 1 (Digital PMT)
+    #                          or analog input 0 (Analog PMT); window = PMT TTL.
+    #                          With PMT "None" slot 1 stays empty (zeros).
+    # ------------------------------------------------------------------
+    def _detector_readers(self, positions=False):
+        """Analog input channels to read: the analog PMT first (if selected),
+        then the galvo position feedback (AI 1, 2) when ``positions``."""
+        readers = [self.devs.daq.pmt_analog_input] if self.ctrl_panel.is_analog_pmt() else []
+        if positions:
+            readers += [1, 2]
+        return readers or None
+
+    def _arm_detectors(self, recon, n_samples):
+        """Set up the APD counter (and the digital PMT counter) for ``n_samples``
+        samples and send the APD / PMT data to slots 0 / 1 of ``recon``.
+        Call after ``write_triggers``, which creates the analog PMT buffer."""
+        daq = self.devs.daq
+        daq.photon_counter_length = n_samples
+        daq.prepare_photon_counter(self.ctrl_panel.is_digital_pmt())
+        daq.counter_data.on_update(recon.point_scan_live_recon)
+        if daq.analog_pmt_data is not None:
+            daq.analog_pmt_data.on_update(recon.point_scan_live_recon)
+
+    def _set_scan_recon(self, recon, gates, dwell):
+        """Point-scan reconstruction of the current galvo frame: one gate row
+        and dwell per detector slot (APD, PMT)."""
+        recon.point_scan_gate_mask = gates
+        recon.set_point_scan_params(n_lines=self.trg.galvo_scan_pos[1],
+                                    n_pixels=self.trg.galvo_scan_pos[0],
+                                    dwell_samples=dwell)
+
     def prepare_video(self, vd_mod, finite=False):
         self.lasers = self.ctrl_panel.get_lasers()
         self.set_lasers(self.lasers)
         self.update_trigger_parameters()
-        dn = self.ctrl_panel.get_detector()
-        self.viewer.set_plots(dn)
-        gate_channel = []
-        counter_channel = []
-        reader_channel = None
-        if dn[0] == 0:
-            gate_channel.append(0)
-            counter_channel.append(0)
-        if dn[0] == 1:
-            reader_channel = [0]
-        if dn[1] == 0:
-            gate_channel.append(1)
-            counter_channel.append(1)
-        if dn[1] == 1:
-            counter_channel.append(2)
-        if vd_mod == "RESOLFT Scan":
-            dtr, gtr, dch, gch, pos, gts, pdw = self.trg.generate_resolft_scan_2d(self.lasers, gate_channel)
-            self.devs.daq.write_triggers(analog_sequences=gtr, analog_channels=gch,
-                                         digital_sequences=dtr, digital_channels=dch,
-                                         reader_channels=reader_channel, finite=finite)
+        pmt_mode = self.ctrl_panel.get_pmt_mode()
+        self.viewer.set_plots(pmt_mode)
+        readers = self._detector_readers()
+        if vd_mod in ("RESOLFT Scan", "Point Scan 3D"):
+            dtr, gtr, dch, gch, pos, gts, pdw = self.trg.generate_resolft_scan_2d(self.lasers)
         elif vd_mod == "Point Scan":
-            dtr, gtr, dch, gch, pos, gts = self.trg.generate_point_scan_2d(self.lasers, gate_channel)
+            dtr, gtr, dch, gch, pos, gts = self.trg.generate_point_scan_2d(self.lasers)
             pdw = 1
-            self.devs.daq.write_triggers(analog_sequences=gtr, analog_channels=gch,
-                                         digital_sequences=dtr, digital_channels=dch,
-                                         reader_channels=reader_channel, finite=finite)
-        elif vd_mod == "Point Scan 3D":
-            dtr, gtr, dch, gch, pos, gts, pdw = self.trg.generate_resolft_scan_2d(self.lasers, gate_channel)
-            self.devs.daq.write_triggers(analog_sequences=gtr, analog_channels=gch,
-                                         digital_sequences=dtr, digital_channels=dch,
-                                         reader_channels=reader_channel, finite=finite)
         else:
-            raise Exception(f"Invalid video mode {vd_mod} for MPD")
-        self.logg.info(f"Detector {dn}")
-        self.logg.info(f"Gate Channel {gate_channel}")
-        self.logg.info(f"Counter Channel {counter_channel}")
-        self.logg.info(f"Reader Channel {reader_channel}")
+            raise Exception(f"Invalid video mode {vd_mod}")
+        self.devs.daq.write_triggers(analog_sequences=gtr, analog_channels=gch,
+                                     digital_sequences=dtr, digital_channels=dch,
+                                     reader_channels=readers, finite=finite)
+        self.logg.info(f"Detectors: APD + {pmt_mode}, analog inputs {readers}")
         self.viewer.psr_mode = True
         self.viewer.psr_fn = 1
-        self.rec.point_scan_gate_mask = gts[0]
-        self.rec.set_point_scan_params(n_lines=self.trg.galvo_scan_pos[1],
-                                       n_pixels=self.trg.galvo_scan_pos[0],
-                                       dwell_samples=pdw)
+        self._set_scan_recon(self.rec, gts, pdw)
         self.rec.prepare_point_scan_live_recon()
-        if dtr.ndim == 1:
-            self.devs.daq.photon_counter_length = dtr.shape[0]
-        if dtr.ndim == 2:
-            self.devs.daq.photon_counter_length = dtr.shape[1]
-        if len(counter_channel) > 0:
-            self.devs.daq.prepare_photon_counter(counter_channel)
-            # Build slot map: hardware counter index → display slot index
-            mpd_slot_map = []
-            if dn[0] == 0:
-                mpd_slot_map.append(0)  # spot 0 is MPD → display slot 0
-            if dn[1] in (0, 1):
-                mpd_slot_map.append(1)  # spot 1 is MPD or PMT_photon → display slot 1
-
-            def _mpd_recon(counts, ind_list, ind):
-                self.rec.point_scan_live_recon(counts, ind_list, mpd_slot_map[ind])
-
-            self.devs.daq.mpd_data.on_update(_mpd_recon)
-        else:
-            self.devs.daq.clear_photon_counter()
-
-        if reader_channel is not None:
-            self.devs.daq.pmt_data.on_update(
-                lambda c, idx, i: self.rec.point_scan_live_recon(c, idx, 0)  # PMT analog → slot 0
-            )
+        self._arm_detectors(self.rec, dtr.shape[-1])
 
         self.viewer.photon_pool.reset_buffer(max_len=self.devs.daq.photon_counter_length,
                                              dt_s=1 / self.devs.daq.sample_rate,
                                              px=(self.trg.galvo_scan_pos[1], self.trg.galvo_scan_pos[0]))
         if getattr(self.viewer, "psr_worker", None) is None:
             self.viewer.psr_worker = run_threads.PSLiveWorker(self.rec,
-                                                              self.devs.daq.mpd_data,
-                                                              self.devs.daq.pmt_data,
-                                                              dn=dn, fps=10, parent=self.viewer)
+                                                              self.devs.daq.counter_data,
+                                                              self.devs.daq.analog_pmt_data,
+                                                              fps=10, parent=self.viewer)
             self.viewer.psr_worker.psr_ready.connect(self.viewer.photon_pool.new_acquire)
             self.viewer.psr_worker.psr_new.connect(self.viewer.on_psr_frame)
             self.viewer.psr_worker.start()
@@ -381,10 +368,12 @@ class CommandExecutor(QObject):
     def plot_trigger(self):
         try:
             self.update_trigger_parameters()
-            dtr, dch, dwl = self.trg.generate_digital_triggers([0, 1, 2], [0, 1, 2])
-            self.viewer.plot_trace(dtr[0], overlay=False)
-            for i in range(dtr.shape[0] - 1):
-                self.viewer.plot_trace(dtr[i + 1] + i + 1, overlay=True)
+            # rows: 405, 488 off, 488 readout, APD enable, then the APD and PMT gates
+            dtr, dch, gts, dwl = self.trg.generate_digital_triggers([0, 1, 2])
+            rows = np.vstack((dtr, gts))
+            self.viewer.plot_trace(rows[0], overlay=False)
+            for i in range(rows.shape[0] - 1):
+                self.viewer.plot_trace(rows[i + 1] + i + 1, overlay=True)
         except Exception as e:
             self.logg.error(f"Error plotting digital triggers: {e}")
 
@@ -431,13 +420,14 @@ class CommandExecutor(QObject):
         self.vw.get_dialog(txt=txt)
         self.run_task(task=task, iteration=n)
 
-    def _emit_acquisition_live(self, dn):
+    def _emit_acquisition_live(self):
         """Called from the acquisition thread at the end of a prepare step:
         hand the freshly created data buffers to the GUI thread for live view."""
-        self.sig_acq_live.emit(list(dn), self.devs.daq.mpd_data, self.devs.daq.pmt_data)
+        self.sig_acq_live.emit(self.ctrl_panel.get_pmt_mode(), self.devs.daq.counter_data,
+                               self.devs.daq.analog_pmt_data)
 
     @pyqtSlot(object, object, object)
-    def update_acquisition_live_view(self, dn, mpd_data, pmt_data):
+    def update_acquisition_live_view(self, pmt_mode, counter_data, analog_pmt_data):
         """Show the acquisition live, like the live video.
 
         Runs on the GUI thread. The first call of an acquisition sets up the
@@ -447,9 +437,9 @@ class CommandExecutor(QObject):
             worker = getattr(self.viewer, "psr_worker", None)
             if worker is not None:
                 if self._acq_live:
-                    worker.set_sources(mpd_data, pmt_data, dn)
+                    worker.set_sources(counter_data, analog_pmt_data)
                 return  # otherwise the live video owns the viewer
-            self.viewer.set_plots(dn)
+            self.viewer.set_plots(pmt_mode)
             self.viewer.psr_mode = True
             self.viewer.psr_fn = 1
             self.viewer.photon_pool.reset_buffer(max_len=self.devs.daq.photon_counter_length,
@@ -459,8 +449,8 @@ class CommandExecutor(QObject):
                                      self.viewer.photon_pool.buf_1)
             self.viewer.set_graph_with_axes(self.rec.live_rec[0], self.rec.live_rec[1],
                                             self.trg.dot_pos[0], self.trg.dot_pos[1])
-            self.viewer.psr_worker = run_threads.PSLiveWorker(self.rec, mpd_data, pmt_data,
-                                                              dn=dn, fps=10, parent=self.viewer)
+            self.viewer.psr_worker = run_threads.PSLiveWorker(self.rec, counter_data, analog_pmt_data,
+                                                              fps=10, parent=self.viewer)
             self.viewer.psr_worker.psr_ready.connect(self.viewer.photon_pool.new_acquire)
             self.viewer.psr_worker.psr_new.connect(self.viewer.on_psr_frame)
             self.viewer.psr_worker.start()
@@ -500,8 +490,7 @@ class CommandExecutor(QObject):
     def _finalize_batch_acquisition(self):
         b = self._batch
         self._batch = None
-        self.devs.daq.mpd_data = None
-        self.devs.daq.pmt_data = None
+        self.devs.daq.clear_detector_data()
         self.logg.info(f"{b['index']} of {b['total']} acquisitions written to {b['folder']}")
         fn = self.vw.get_file_dialog(sw="Name Acquisition Folder")
         if not fn:
@@ -528,7 +517,7 @@ class CommandExecutor(QObject):
         #     self.run_resolft_scan_3d(acq_num)
         elif acq_mod == "Point Scan 3D" and scan.lower().startswith("point"):
             self.run_point_scan_3d(acq_num)
-        elif acq_mod == "Labelling Measurement":
+        elif acq_mod == "Labeling Measurement":
             self.run_labelling_measurement(acq_num)
         else:
             self.logg.error(f"Invalid video mode")
@@ -540,9 +529,8 @@ class CommandExecutor(QObject):
             fd = os.path.join(self.path, tm + '_' + fn)
         else:
             fd = os.path.join(self.path, tm)
-            self.write_scan_data(fd)
-            self.devs.daq.mpd_data = None
-            self.devs.daq.pmt_data = None
+        self.write_scan_data(fd)
+        self.devs.daq.clear_detector_data()
 
     def write_scan_data(self, fd: str):
         scan = self.ctrl_panel.get_galvo_scan_set()
@@ -551,99 +539,72 @@ class CommandExecutor(QObject):
                    compression='zlib', photometric="minisblack")
         pws = self.ctrl_panel.get_cobolt_laser_power("all")
         try:
+            # (2 detector slots: APD, PMT; trace samples, lines, pixels): each 2D
+            # slice is laid out like the image, the 2nd axis is the per-pixel trace
+            # (counts; volts for an analog PMT): the full pixel cycle for RESOLFT,
+            # the gated samples for point scan. With different APD / PMT windows
+            # the gated stacks differ in length and are saved per detector.
             n_slots = len(self.rec.live_counts)
             if self.rec.pixel_cycle_samples:
                 stacks = [self.rec.point_scan_cycle_stack(i) for i in range(n_slots)]
             else:
                 stacks = [self.rec.point_scan_count_stack(i) for i in range(n_slots)]
             if all(st is not None for st in stacks):
-                np.save(str(fd + r"_" + scan + r"_photon_counts.npy"), np.stack(stacks).astype(np.float32))
+                if len({st.shape for st in stacks}) == 1:
+                    np.save(str(fd + r"_" + scan + r"_photon_counts.npy"), np.stack(stacks).astype(np.float32))
+                else:
+                    np.savez(str(fd + r"_" + scan + r"_photon_counts.npz"),
+                             apd=stacks[0].astype(np.float32), pmt=stacks[1].astype(np.float32))
             else:
                 self.logg.error("Photon count stack not saved: gated samples do not match the scan size")
-            np.savez(str(fd + r"_" + scan + r"_laser_powers.npz"), my_list=pws)
+            np.savez(str(fd + r"_" + scan + r"_laser_powers.npz"), my_list=pws,
+                     pmt_mode=self.ctrl_panel.get_pmt_mode())
         except Exception as e:
             self.logg.error(f"Error writing photon counting data: {e}")
         try:
             if self.devs.daq.analog_data is not None:
                 np.save(str(fd + r"_" + scan + r"_position_records.npy"), self.devs.daq.analog_data)
             with pd.ExcelWriter(str(fd + r"_" + scan + r"_scan_positions.xlsx"), engine="openpyxl") as writer:
-                for i, arr in enumerate(self.trg.piezo_scan_positions):
-                    df_pos = pd.DataFrame(arr, columns=[f"axis_{i}"])
-                    df_pos.to_excel(writer, sheet_name=f"axis_{i}", index=False)
+                # single piezo axis (z)
+                df_pos = pd.DataFrame(np.atleast_1d(self.trg.piezo_scan_positions), columns=["axis_z"])
+                df_pos.to_excel(writer, sheet_name="axis_z", index=False)
         except Exception as e:
             self.logg.error(f"Error writing piezo scanning data: {e}")
-        self.devs.daq.mpd_data = None
-        self.devs.daq.pmt_data = None
 
-    def prepare_resolft_scan(self, prefix):
+    def _prepare_scan(self, prefix, resolft: bool):
+        """Write the triggers of one 2D galvo frame (RESOLFT or point scan),
+        set up the reconstruction and arm the APD / PMT."""
         self.lasers = self.ctrl_panel.get_lasers()
         self.set_lasers(self.lasers)
         self.update_trigger_parameters()
-        dn = self.ctrl_panel.get_detector()
-
-        gate_channel = []
-        counter_channel = []
-        reader_channel = []
-        if dn[0] == 0:
-            gate_channel.append(0)
-            counter_channel.append(0)
-        if dn[0] == 1:
-            reader_channel = [0]
-        if dn[1] == 0:
-            gate_channel.append(1)
-            counter_channel.append(1)
-        if dn[1] == 1:
-            counter_channel.append(2)
-        reader_channel.extend([1, 2])
-
-        dtr, gtr, dch, gch, pos, gts, pdw = self.trg.generate_resolft_scan_2d(self.lasers, gate_channel)
+        readers = self._detector_readers(positions=True)
+        if resolft:
+            dtr, gtr, dch, gch, pos, gts, pdw = self.trg.generate_resolft_scan_2d(self.lasers)
+        else:
+            dtr, gtr, dch, gch, pos, gts = self.trg.generate_point_scan_2d(self.lasers)
+            pdw = 1
         self.devs.daq.write_triggers(analog_sequences=gtr, analog_channels=gch,
                                      digital_sequences=dtr, digital_channels=dch,
-                                     reader_channels=reader_channel, finite=True)
-
-        self.rec.point_scan_gate_mask = gts[0]
-        self.rec.set_point_scan_params(n_lines=self.trg.galvo_scan_pos[1],
-                                       n_pixels=self.trg.galvo_scan_pos[0],
-                                       dwell_samples=pdw)
-
-        nx, ny = self.trg.galvo_scan_pos[0], self.trg.galvo_scan_pos[1]
-        line_pad = max(self.trg.galvo_return_samples - self.trg.galvo_step_response_samples, 0)
-        n_total = dtr.shape[-1]
-        cycle = (n_total // ny - line_pad) // nx
-        if ny * (nx * cycle + line_pad) == n_total:
-            self.rec.set_pixel_cycle(cycle, line_pad)
-        else:
-            self.logg.error(f"Cannot split {n_total} samples into {ny} lines x {nx} pixel cycles")
-
+                                     reader_channels=readers, finite=True)
+        self._set_scan_recon(self.rec, gts, pdw)
+        if resolft:
+            # each pixel is one trigger cycle, each line ends with the galvo flyback padding
+            nx, ny = self.trg.galvo_scan_pos[0], self.trg.galvo_scan_pos[1]
+            line_pad = max(self.trg.galvo_return_samples - self.trg.galvo_step_response_samples, 0)
+            n_total = dtr.shape[-1]
+            cycle = (n_total // ny - line_pad) // nx
+            if ny * (nx * cycle + line_pad) == n_total:
+                self.rec.set_pixel_cycle(cycle, line_pad)
+            else:
+                self.logg.error(f"Cannot split {n_total} samples into {ny} lines x {nx} pixel cycles")
         self.rec.prepare_point_scan_live_recon()
+        self._arm_detectors(self.rec, dtr.shape[-1])
+        name = "resolft" if resolft else "point"
+        np.save(str(prefix + f"_{name}_scanning_triggers.npy"), np.vstack((np.array(gtr), np.array(dtr))))
+        self._emit_acquisition_live()
 
-        if dtr.ndim == 1:
-            self.devs.daq.photon_counter_length = dtr.shape[0]
-        if dtr.ndim == 2:
-            self.devs.daq.photon_counter_length = dtr.shape[1]
-        if len(counter_channel) > 0:
-            self.devs.daq.prepare_photon_counter(counter_channel)
-            # Build slot map: hardware counter index → display slot index
-            mpd_slot_map = []
-            if dn[0] == 0:
-                mpd_slot_map.append(0)  # spot 0 is MPD → display slot 0
-            if dn[1] in (0, 1):
-                mpd_slot_map.append(1)  # spot 1 is MPD or PMT_photon → display slot 1
-
-            def _mpd_recon(counts, ind_list, ind):
-                self.rec.point_scan_live_recon(counts, ind_list, mpd_slot_map[ind])
-
-            self.devs.daq.mpd_data.on_update(_mpd_recon)
-        else:
-            self.devs.daq.clear_photon_counter()
-
-        if 0 in reader_channel and self.devs.daq.pmt_data is not None:
-            self.devs.daq.pmt_data.on_update(
-                lambda c, idx, i: self.rec.point_scan_live_recon(c, idx, 0)  # PMT analog → slot 0
-            )
-
-        np.save(str(prefix + r"_resolft_scanning_triggers.npy"), np.vstack((np.array(gtr), np.array(dtr))))
-        self._emit_acquisition_live(dn)
+    def prepare_resolft_scan(self, prefix):
+        self._prepare_scan(prefix, resolft=True)
 
     def resolft_scan(self):
         tim = time.strftime("%Y%m%d%H%M%S")
@@ -678,65 +639,7 @@ class CommandExecutor(QObject):
         self._start_acquisition("RESOLFT Scanning Acquisition", self.resolft_scan, n, "resolft_scan")
 
     def prepare_point_scan(self, prefix):
-        self.lasers = self.ctrl_panel.get_lasers()
-        self.set_lasers(self.lasers)
-        self.update_trigger_parameters()
-        dn = self.ctrl_panel.get_detector()
-
-        gate_channel = []
-        counter_channel = []
-        reader_channel = []
-        if dn[0] == 0:
-            gate_channel.append(0)
-            counter_channel.append(0)
-        if dn[0] == 1:
-            reader_channel = [0]
-        if dn[1] == 0:
-            gate_channel.append(1)
-            counter_channel.append(1)
-        if dn[1] == 1:
-            counter_channel.append(2)
-        reader_channel.extend([1, 2])
-
-        dtr, gtr, dch, gch, pos, gts = self.trg.generate_point_scan_2d(self.lasers, gate_channel)
-        pdw = 1
-        self.devs.daq.write_triggers(analog_sequences=gtr, analog_channels=gch,
-                                     digital_sequences=dtr, digital_channels=dch,
-                                     reader_channels=reader_channel, finite=True)
-
-        self.rec.point_scan_gate_mask = gts[0]
-        self.rec.set_point_scan_params(n_lines=self.trg.galvo_scan_pos[1],
-                                       n_pixels=self.trg.galvo_scan_pos[0],
-                                       dwell_samples=pdw)
-        self.rec.prepare_point_scan_live_recon()
-
-        if dtr.ndim == 1:
-            self.devs.daq.photon_counter_length = dtr.shape[0]
-        if dtr.ndim == 2:
-            self.devs.daq.photon_counter_length = dtr.shape[1]
-        if len(counter_channel) > 0:
-            self.devs.daq.prepare_photon_counter(counter_channel)
-            # Build slot map: hardware counter index → display slot index
-            mpd_slot_map = []
-            if dn[0] == 0:
-                mpd_slot_map.append(0)  # spot 0 is MPD → display slot 0
-            if dn[1] in (0, 1):
-                mpd_slot_map.append(1)  # spot 1 is MPD or PMT_photon → display slot 1
-
-            def _mpd_recon(counts, ind_list, ind):
-                self.rec.point_scan_live_recon(counts, ind_list, mpd_slot_map[ind])
-
-            self.devs.daq.mpd_data.on_update(_mpd_recon)
-        else:
-            self.devs.daq.clear_photon_counter()
-
-        if 0 in reader_channel and self.devs.daq.pmt_data is not None:
-            self.devs.daq.pmt_data.on_update(
-                lambda c, idx, i: self.rec.point_scan_live_recon(c, idx, 0)  # PMT analog → slot 0
-            )
-
-        np.save(str(prefix + r"_point_scanning_triggers.npy"), np.vstack((np.array(gtr), np.array(dtr))))
-        self._emit_acquisition_live(dn)
+        self._prepare_scan(prefix, resolft=False)
 
     def point_scan(self):
         tim = time.strftime("%Y%m%d%H%M%S")
@@ -771,65 +674,7 @@ class CommandExecutor(QObject):
         self._start_acquisition("Point Scanning Acquisition", self.point_scan, n, "point_scan")
 
     def prepare_point_scan_3d(self, prefix):
-        self.lasers = self.ctrl_panel.get_lasers()
-        self.set_lasers(self.lasers)
-        self.update_trigger_parameters()
-        dn = self.ctrl_panel.get_detector()
-
-        gate_channel = []
-        counter_channel = []
-        reader_channel = []
-        if dn[0] == 0:
-            gate_channel.append(0)
-            counter_channel.append(0)
-        if dn[0] == 1:
-            reader_channel = [0]
-        if dn[1] == 0:
-            gate_channel.append(1)
-            counter_channel.append(1)
-        if dn[1] == 1:
-            counter_channel.append(2)
-        reader_channel.extend([1, 2])
-
-        dtr, gtr, dch, gch, pos, gts = self.trg.generate_point_scan_2d(self.lasers, gate_channel)
-        pdw = 1
-        self.devs.daq.write_triggers(analog_sequences=gtr, analog_channels=gch,
-                                     digital_sequences=dtr, digital_channels=dch,
-                                     reader_channels=reader_channel, finite=True)
-
-        self.rec.point_scan_gate_mask = gts[0]
-        self.rec.set_point_scan_params(n_lines=self.trg.galvo_scan_pos[1],
-                                       n_pixels=self.trg.galvo_scan_pos[0],
-                                       dwell_samples=pdw)
-        self.rec.prepare_point_scan_live_recon()
-
-        if dtr.ndim == 1:
-            self.devs.daq.photon_counter_length = dtr.shape[0]
-        if dtr.ndim == 2:
-            self.devs.daq.photon_counter_length = dtr.shape[1]
-        if len(counter_channel) > 0:
-            self.devs.daq.prepare_photon_counter(counter_channel)
-            # Build slot map: hardware counter index → display slot index
-            mpd_slot_map = []
-            if dn[0] == 0:
-                mpd_slot_map.append(0)  # spot 0 is MPD → display slot 0
-            if dn[1] in (0, 1):
-                mpd_slot_map.append(1)  # spot 1 is MPD or PMT_photon → display slot 1
-
-            def _mpd_recon(counts, ind_list, ind):
-                self.rec.point_scan_live_recon(counts, ind_list, mpd_slot_map[ind])
-
-            self.devs.daq.mpd_data.on_update(_mpd_recon)
-        else:
-            self.devs.daq.clear_photon_counter()
-
-        if 0 in reader_channel and self.devs.daq.pmt_data is not None:
-            self.devs.daq.pmt_data.on_update(
-                lambda c, idx, i: self.rec.point_scan_live_recon(c, idx, 0)  # PMT analog → slot 0
-            )
-
-        np.save(str(prefix + r"_point_scanning_triggers.npy"), np.vstack((np.array(gtr), np.array(dtr))))
-        self._emit_acquisition_live(dn)
+        self._prepare_scan(prefix, resolft=False)
 
     def point_scan_3d(self):
         tim = time.strftime("%Y%m%d%H%M%S")
@@ -881,58 +726,9 @@ class CommandExecutor(QObject):
     def run_point_scan_3d(self, n: int):
         self._start_acquisition("Point Scanning 3D Acquisition", self.point_scan_3d, n, "point_scan_3d")
 
-    def prepare_auto_roi(self):
-        mth = self.ctrl_panel.get_live_mode()
-        scan = self.ctrl_panel.get_galvo_scan_set()
-        if scan.lower().replace('_', ' ').startswith(mth.lower()):
-            self.lasers = self.ctrl_panel.get_lasers()
-            self.set_lasers(self.lasers)
-            self.update_digital_timings()
-        else:
-            self.logg.error(f"Error: galvo set {scan} and video mode {mth} does not match")
-            return
-
     # ------------------------------------------------------------------
     # Labelling measurement
     # ------------------------------------------------------------------
-    @staticmethod
-    def _labelling_channels(dn):
-        """Gate / counter / analog reader channels for the selected detectors
-        (same mapping as the RESOLFT acquisition)."""
-        gate_channel, counter_channel, reader_channel = [], [], []
-        if dn[0] == 0:
-            gate_channel.append(0)
-            counter_channel.append(0)
-        if dn[0] == 1:
-            reader_channel = [0]
-        if dn[1] == 0:
-            gate_channel.append(1)
-            counter_channel.append(1)
-        if dn[1] == 1:
-            counter_channel.append(2)
-        reader_channel.extend([1, 2])
-        return gate_channel, counter_channel, reader_channel
-
-    def _labelling_arm_detectors(self, dn, counter_channel, reader_channel, recon, n_samples):
-        """Prepare the photon counters / PMT reader and route their data into ``recon``."""
-        self.devs.daq.photon_counter_length = n_samples
-        if len(counter_channel) > 0:
-            self.devs.daq.prepare_photon_counter(counter_channel)
-            slot_map = []
-            if dn[0] == 0:
-                slot_map.append(0)
-            if dn[1] in (0, 1):
-                slot_map.append(1)
-
-            def _mpd(counts, ind_list, ind):
-                recon.point_scan_live_recon(counts, ind_list, slot_map[ind])
-
-            self.devs.daq.mpd_data.on_update(_mpd)
-        else:
-            self.devs.daq.clear_photon_counter()
-        if 0 in reader_channel and self.devs.daq.pmt_data is not None:
-            self.devs.daq.pmt_data.on_update(lambda c, idx, i: recon.point_scan_live_recon(c, idx, 0))
-
     def _labelling_stop_daq(self):
         self.devs.daq.stop_photon_count()
         self.devs.daq.stop_pmt_read()
@@ -947,13 +743,11 @@ class CommandExecutor(QObject):
            photon count trace of each one.
         """
         tim = time.strftime("%Y%m%d%H%M%S")
-        prefix = self._next_file_prefix(tim)
-        dn = self.ctrl_panel.get_detector()
-        slots = [i for i in (0, 1) if dn[i] in (0, 1)]
-        if not slots:
-            self.logg.error("Labelling measurement: no detector selected")
+        if self.lbl.detect_slot == 1 and not self.ctrl_panel.pmt_enabled():
+            self.logg.error("Labelling measurement: spot detection uses the PMT but the PMT is set to None")
             return
-        gate_channel, counter_channel, reader_channel = self._labelling_channels(dn)
+        prefix = self._next_file_prefix(tim)
+        readers = self._detector_readers(positions=True)
         readout_laser = 2
         try:
             self.lasers = [readout_laser]
@@ -962,22 +756,22 @@ class CommandExecutor(QObject):
             readout_samples = int(self.trg.digital_ends[readout_laser] - self.trg.digital_starts[readout_laser])
             if readout_samples <= 0:
                 raise ValueError("488 readout TTL window is empty")
+
             # ---- 1. pre-scan -------------------------------------------------
             dtr, gtr, dch, gch, pos, gts, pdw = self.trg.generate_labelling_prescan(
-                gate_channel, dwell_s=self.lbl.prescan_dwell_s, readout_laser=readout_laser)
+                dwell_s=self.lbl.prescan_dwell_s, readout_laser=readout_laser)
             gtr = np.atleast_2d(gtr)
             if gtr.shape[0] != 2:
                 raise ValueError("Labelling measurement needs both galvo axes scanning")
             self.devs.daq.write_triggers(analog_sequences=gtr, analog_channels=gch,
                                          digital_sequences=dtr, digital_channels=dch,
-                                         reader_channels=reader_channel, finite=True)
+                                         reader_channels=readers, finite=True)
             nx, ny = self.trg.galvo_scan_pos[0], self.trg.galvo_scan_pos[1]
-            self.rec.point_scan_gate_mask = gts[0]
-            self.rec.set_point_scan_params(n_lines=ny, n_pixels=nx, dwell_samples=pdw)
+            self._set_scan_recon(self.rec, gts, pdw)
             self.rec.prepare_point_scan_live_recon()
-            self._labelling_arm_detectors(dn, counter_channel, reader_channel, self.rec, dtr.shape[-1])
+            self._arm_detectors(self.rec, dtr.shape[-1])
             np.save(prefix + "_labelling_prescan_triggers.npy", np.vstack((gtr, np.atleast_2d(dtr))))
-            self._emit_acquisition_live(dn)
+            self._emit_acquisition_live()
         except Exception as e:
             self.logg.error(f"Error preparing labelling pre-scan: {e}")
             self._labelling_finish()
@@ -996,11 +790,11 @@ class CommandExecutor(QObject):
 
         # ---- 2. point sources ------------------------------------------------
         try:
-            img = prescan[slots].sum(axis=0)
+            img = prescan[self.lbl.detect_slot]
             spots = self.lbl.find_point_sources(img, sigma=self.lbl.spot_sigma,
                                                 min_distance=self.lbl.spot_min_distance,
                                                 threshold_sigma=self.lbl.spot_threshold)
-            vmaps = self.lbl.pixel_voltage_maps(gtr, gts[0], ny, nx, pdw)
+            vmaps = self.lbl.pixel_voltage_maps(gtr, gts[0], ny, nx, pdw[0])
             if vmaps is None:
                 raise ValueError("pre-scan gate does not match the image size")
             for sp in spots:
@@ -1024,18 +818,18 @@ class CommandExecutor(QObject):
                 targets, start=gtr[:, -1], galvo=self.trg.galvo, sample_rate=self.trg.sample_rate,
                 readout_samples=readout_samples, radius=radius, freq_hz=self.lbl.dither_freq_hz,
                 min_move_samples=self.trg.galvo_step_response_samples, tail_samples=tail)
-            ddch = [readout_laser] + [g + 3 for g in gate_channel]
+            ddch = [readout_laser, self.trg.APD_CH]  # readout laser + APD enable
             dseq, gate = self.lbl.build_dither_triggers(len(spots), len(ddch), move_samples, readout_samples, tail)
             self.devs.daq.write_triggers(analog_sequences=gseq, analog_channels=gch,
                                          digital_sequences=dseq, digital_channels=ddch,
-                                         reader_channels=reader_channel, finite=True)
+                                         reader_channels=readers, finite=True)
             lab_rec = self.lbl_rec
             lab_rec.point_scan_gate_mask = gate
             lab_rec.set_point_scan_params(n_lines=1, n_pixels=len(spots), dwell_samples=readout_samples)
             lab_rec.prepare_point_scan_live_recon()
-            self._labelling_arm_detectors(dn, counter_channel, reader_channel, lab_rec, dseq.shape[-1])
+            self._arm_detectors(lab_rec, dseq.shape[-1])
             np.save(prefix + "_labelling_dither_triggers.npy", np.vstack((gseq, dseq)))
-            self._emit_acquisition_live(dn)
+            self._emit_acquisition_live()
             self.logg.info(f"Labelling measurement: {len(spots)} points x "
                            f"{readout_samples / self.trg.sample_rate * 1e3:.3g} ms readout, "
                            f"dither {radius:.4g} V at {', '.join(f'{f:.0f}' for f in freqs)} Hz")
@@ -1049,10 +843,11 @@ class CommandExecutor(QObject):
             traces = np.stack([self.lbl.split_traces(cnt, len(spots), move_samples, readout_samples)
                                for cnt in lab_rec.live_counts], axis=1).astype(np.float32)
             np.savez(prefix + "_labelling_traces.npz",
-                     traces=traces,  # (n_points, detector slot, readout samples)
+                     traces=traces,  # (n_points, detector slot [APD, PMT], readout samples)
                      iy=np.array([sp["iy"] for sp in spots]), ix=np.array([sp["ix"] for sp in spots]),
                      y=np.array([sp["y"] for sp in spots]), x=np.array([sp["x"] for sp in spots]),
-                     volts=targets, galvo_channels=np.array(gch), detector=np.array(dn),
+                     volts=targets, galvo_channels=np.array(gch),
+                     pmt_mode=self.ctrl_panel.get_pmt_mode(), detect_slot=self.lbl.detect_slot,
                      sample_rate=self.trg.sample_rate, readout_samples=readout_samples,
                      move_samples=move_samples, dither_radius_v=radius, dither_freq_hz=freqs,
                      prescan_dwell_s=self.lbl.prescan_dwell_s,
@@ -1080,8 +875,19 @@ class CommandExecutor(QObject):
             self.logg.error(f"Error stopping labelling measurement: {e}")
 
     def run_labelling_measurement(self, n: int):
-        self._start_acquisition("Labelling Measurement", self.labelling_measurement, n, "labelling",
+        self._start_acquisition("Labeling Measurement", self.labelling_measurement, n, "labeling",
                                 always_folder=True)
+
+    def prepare_auto_roi(self):
+        mth = self.ctrl_panel.get_live_mode()
+        scan = self.ctrl_panel.get_galvo_scan_set()
+        if scan.lower().replace('_', ' ').startswith(mth.lower()):
+            self.lasers = self.ctrl_panel.get_lasers()
+            self.set_lasers(self.lasers)
+            self.update_digital_timings()
+        else:
+            self.logg.error(f"Error: galvo set {scan} and video mode {mth} does not match")
+            return
 
     def auto_roi(self, vd_mod):
         try:
@@ -1093,31 +899,25 @@ class CommandExecutor(QObject):
             axis_origins, axis_lengths, step_sizes = self.ctrl_panel.get_piezo_scan_parameters()
             return_time = self.ctrl_panel.get_piezo_scan_time()
             self.trg.update_piezo_scan_parameters(axis_lengths, step_sizes, axis_origins, return_time)
-            dn = self.ctrl_panel.get_detector()
-            self.viewer.set_plots(dn)
+            self.viewer.set_plots(self.ctrl_panel.get_pmt_mode())
             if vd_mod == "RESOLFT Scan":
-                dtr, gtr, dch, gch, pos, gts, pdw = self.trg.generate_resolft_scan_2d(self.lasers, self.detector[dn])
+                dtr, gtr, dch, gch, pos, gts, pdw = self.trg.generate_resolft_scan_2d(self.lasers)
                 self.devs.daq.write_triggers(analog_sequences=gtr, analog_channels=gch,
                                              digital_sequences=dtr, digital_channels=dch,
-                                             reader_channels=[0, 1, 2], finite=True)
-                self.devs.daq.photon_counter_mode = 1
-                self.devs.daq.psr = self.rec
-                self.rec.mode = 1
+                                             reader_channels=self._detector_readers(positions=True), finite=True)
                 self.viewer.psr_mode = True
                 self.viewer.psr_fn = 1
             else:
-                raise Exception(f"Invalid video mode {vd_mod} for MPD")
-            self.rec.point_scan_gate_mask = gts[0]
-            self.rec.set_point_scan_params(n_lines=self.trg.galvo_scan_pos[1], n_pixels=self.trg.galvo_scan_pos[0],
-                                           dwell_samples=pdw)
+                raise Exception(f"Invalid video mode {vd_mod} for auto ROI")
+            self._set_scan_recon(self.rec, gts, pdw)
             self.rec.prepare_point_scan_live_recon()
-            self.devs.daq.photon_counter_length = dtr.shape[1]
-            self.devs.daq.prepare_photon_counter(self.detector[dn])
+            self._arm_detectors(self.rec, dtr.shape[-1])
             self.viewer.photon_pool.reset_buffer(max_len=self.devs.daq.photon_counter_length,
                                                  dt_s=1 / self.devs.daq.sample_rate,
                                                  px=(self.trg.galvo_scan_pos[1], self.trg.galvo_scan_pos[0]))
             if getattr(self.viewer, "psr_worker", None) is None:
-                self.viewer.psr_worker = run_threads.PSLiveWorker(self.rec, self.devs.daq.mpd_data,
+                self.viewer.psr_worker = run_threads.PSLiveWorker(self.rec, self.devs.daq.counter_data,
+                                                                  self.devs.daq.analog_pmt_data,
                                                                   fps=10, parent=self.viewer)
                 self.viewer.psr_worker.psr_ready.connect(self.viewer.photon_pool.new_acquire)
                 self.viewer.psr_worker.psr_new.connect(self.viewer.on_psr_frame)
@@ -1203,67 +1003,20 @@ class CommandExecutor(QObject):
         self.lasers = self.ctrl_panel.get_lasers()
         self.set_lasers(self.lasers)
         self.update_trigger_parameters()
-        dn = self.ctrl_panel.get_detector()
-        self.viewer.set_plots(dn)
-
-        gate_channel = []
-        counter_channel = []
-        reader_channel = None
-        if dn[0] == 0:
-            gate_channel.append(0)
-            counter_channel.append(0)
-        if dn[0] == 1:
-            reader_channel = [0]
-        if dn[1] == 0:
-            gate_channel.append(1)
-            counter_channel.append(1)
-        if dn[1] == 1:
-            counter_channel.append(2)
-
+        self.viewer.set_plots(self.ctrl_panel.get_pmt_mode())
         if md == "RESOLFT Scan":
-            dtr, gtr, dch, gch, pos, gts, pdw = self.trg.generate_resolft_scan_2d(self.lasers, gate_channel)
-            self.devs.daq.write_triggers(analog_sequences=gtr, analog_channels=gch,
-                                         digital_sequences=dtr, digital_channels=dch,
-                                         reader_channels=reader_channel, finite=True)
+            dtr, gtr, dch, gch, pos, gts, pdw = self.trg.generate_resolft_scan_2d(self.lasers)
         elif md == "Point Scan":
-            dtr, gtr, dch, gch, pos, gts = self.trg.generate_point_scan_2d(self.lasers, gate_channel)
+            dtr, gtr, dch, gch, pos, gts = self.trg.generate_point_scan_2d(self.lasers)
             pdw = 1
-            self.devs.daq.write_triggers(analog_sequences=gtr, analog_channels=gch,
-                                         digital_sequences=dtr, digital_channels=dch,
-                                         reader_channels=reader_channel, finite=True)
         else:
             raise Exception(f"Invalid mode {md}")
-
-        self.rec.point_scan_gate_mask = gts[0]
-        self.rec.set_point_scan_params(n_lines=self.trg.galvo_scan_pos[1],
-                                       n_pixels=self.trg.galvo_scan_pos[0],
-                                       dwell_samples=pdw)
+        self.devs.daq.write_triggers(analog_sequences=gtr, analog_channels=gch,
+                                     digital_sequences=dtr, digital_channels=dch,
+                                     reader_channels=self._detector_readers(), finite=True)
+        self._set_scan_recon(self.rec, gts, pdw)
         self.rec.prepare_point_scan_live_recon()
-
-        if dtr.ndim == 1:
-            self.devs.daq.photon_counter_length = dtr.shape[0]
-        if dtr.ndim == 2:
-            self.devs.daq.photon_counter_length = dtr.shape[1]
-        if len(counter_channel) > 0:
-            self.devs.daq.prepare_photon_counter(counter_channel)
-            # Build slot map: hardware counter index → display slot index
-            mpd_slot_map = []
-            if dn[0] == 0:
-                mpd_slot_map.append(0)  # spot 0 is MPD → display slot 0
-            if dn[1] in (0, 1):
-                mpd_slot_map.append(1)  # spot 1 is MPD or PMT_photon → display slot 1
-
-            def _mpd_recon(counts, ind_list, ind):
-                self.rec.point_scan_live_recon(counts, ind_list, mpd_slot_map[ind])
-
-            self.devs.daq.mpd_data.on_update(_mpd_recon)
-        else:
-            self.devs.daq.clear_photon_counter()
-
-        if reader_channel is not None:
-            self.devs.daq.pmt_data.on_update(
-                lambda c, idx, i: self.rec.point_scan_live_recon(c, idx, 0)  # PMT analog → slot 0
-            )
+        self._arm_detectors(self.rec, dtr.shape[-1])
 
     def sensorless_iteration(self, dms, src):
         ims = []
@@ -1271,7 +1024,7 @@ class CommandExecutor(QObject):
             self.devs.dfm.set_dm(dmsp)
             time.sleep(0.016)
             self.one_scan()
-            img = np.array(self.rec.live_rec[src]).astype(np.uint16)
+            img = np.array(self.rec.live_rec[src]).astype(np.float32)
             ims.append(img)
         return ims
 
@@ -1287,8 +1040,10 @@ class CommandExecutor(QObject):
             mth = self.ctrl_panel.get_live_mode()
             src, mf, err = self.ao_panel.get_sensorless_parameters()
             if src == 0:
-                im = 'MPD_'
+                im = 'APD_'
             elif src == 1:
+                if not self.ctrl_panel.pmt_enabled():
+                    raise Exception("Sensorless image source is PMT but the PMT is set to None")
                 im = 'PMT_'
             else:
                 raise Exception(f"Invalid image source for sensorless iteration: {src}")
@@ -1381,7 +1136,7 @@ class CommandExecutor(QObject):
             time.sleep(0.016)
             self.one_scan()
             fn = new_folder + r"\final.tiff"
-            img = np.array(self.rec.live_rec[src]).astype(np.uint16)
+            img = np.array(self.rec.live_rec[src]).astype(np.float32)
             tf.imwrite(str(fn), img)
             self.devs.dfm.dm_cmd.append(cmd)
             self.ao_panel.update_cmd_index()

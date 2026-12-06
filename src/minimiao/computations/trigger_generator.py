@@ -9,8 +9,14 @@ from minimiao import logger
 
 
 class TriggerSequence:
+    # Digital timing channels (index into digital_starts / digital_ends, and the
+    # DAQ digital output line): 0 = 405, 1 = 488 off-switching, 2 = 488 readout,
+    # 3 = APD (DO line enabling the APD + its detection window),
+    # 5 = PMT detection window (no DO line). Index 4 is unused.
     APD_CH = 3
     PMT_CH = 5
+    # False when no PMT is used: its TTL window then does not count towards the
+    # pixel cycle and the PMT gate row repeats the APD gate
     pmt_enabled = True
 
     def __init__(self, galvo, sample_rate=80e3, logg=None):
@@ -122,6 +128,17 @@ class TriggerSequence:
         self.digital_ends = [int(round(digital_end * self.sample_rate)) for digital_end in self.digital_ends]
 
     def generate_digital_triggers(self, lasers):
+        """
+        One pixel cycle of digital triggers.
+
+        Returns
+        -------
+        digital_triggers : (n_lasers + 1, cycle) the laser TTLs, then the APD
+                           enable line (high while any laser is on)
+        digital_channels : DAQ digital lines of those rows (lasers + APD_CH)
+        detector_gates   : (2, cycle) detection windows, row 0 APD, row 1 PMT
+        dwell_samples    : [APD, PMT] gated samples per pixel
+        """
         lasers = list(lasers)
         digital_channels = lasers + [self.APD_CH]
         gate_chs = [self.APD_CH, self.PMT_CH] if self.pmt_enabled else [self.APD_CH, self.APD_CH]
@@ -143,12 +160,14 @@ class TriggerSequence:
         cycle_samples = digital_triggers.shape[1] + self.galvo_step_response_samples
         compensate_sequence = np.zeros((digital_triggers.shape[0], self.galvo_step_response_samples))
         digital_triggers = np.concatenate((digital_triggers, compensate_sequence), axis=1)
-        compensate_sequence = np.zeros((ggates.shape[0], self.galvo_step_response_samples))
+        compensate_sequence = np.zeros((gates.shape[0], self.galvo_step_response_samples))
         gates = np.concatenate((gates, compensate_sequence), axis=1)
         return digital_triggers, chs, cycle_samples, gates, dws
 
     def generate_resolft_scan_2d(self, lasers):
-        digital_triggers, dig_chs, cycle_samples, gates, dwl = self.generate_digital_triggers_for_galvo_scan(lasers, detectors)
+        """Galvo-stepped RESOLFT frame. ``gates`` has 2 rows (APD, PMT) and
+        ``dwl`` the gated samples per pixel of each."""
+        digital_triggers, dig_chs, cycle_samples, gates, dwl = self.generate_digital_triggers_for_galvo_scan(lasers)
         pos = 1
         gv_chs = []
         for i, nps in enumerate(self.galvo_scan_pos):
@@ -190,7 +209,9 @@ class TriggerSequence:
         gates = np.tile(gates, self.galvo_scan_pos[pch])
         return digital_triggers, convert_list(galvo_sequences, self.galvo_fast_axis), dig_chs, gv_chs, pos, gates, dwl
 
-    def generate_point_scan_2d(self, lasers, detectors):
+    def generate_point_scan_2d(self, lasers):
+        """Continuous galvo raster: lasers and the APD enable line follow the
+        scan gate; both detector gates (APD, PMT) are the scan gate."""
         pos = 1
         gv_chs = []
         for i, nps in enumerate(self.galvo_scan_pos):
@@ -201,19 +222,47 @@ class TriggerSequence:
             raise Exception("Error: zero piezo scan step")
         galvo_sequences = [np.empty((0,)) for _ in range(len(gv_chs))]
         galvo_sequences[0], galvo_sequences[1], gate_ttl = self.galvo.build_scan()
-        digital_channels = lasers.copy()
-        if len(detectors) == 0:
-            gate_ind = [5]
-        else:
-            gate_ind = detectors.copy()
-            detect_ind = [detector + 3 for detector in detectors]
-            digital_channels.extend(detect_ind)
-        digital_triggers = [gate_ttl for _ in range(len(digital_channels))]
-        gates = [gate_ttl for _ in range(len(gate_ind))]
-        return convert_list(digital_triggers), convert_list(galvo_sequences, self.galvo_fast_axis), digital_channels, gv_chs, pos, gates
+        digital_channels = list(lasers) + [self.APD_CH]
+        digital_triggers = np.array([gate_ttl for _ in digital_channels])
+        gates = np.array([gate_ttl, gate_ttl])
+        return digital_triggers, convert_list(galvo_sequences, self.galvo_fast_axis), digital_channels, gv_chs, pos, gates
 
-    def generate_resolft_scan_3d(self, lasers, detectors):
-        digital_triggers, galvo_seqs, dig_chs, gv_chs, xy_pos, gates, dwl = self.generate_resolft_scan_2d(lasers, detectors)
+    def _generate_1d_galvo_point_scan(self, lasers, scan_axis: int):
+        """
+        1-D galvo point scan along ``scan_axis`` (0 = X, 1 = Y), the other galvo
+        held at its origin; used for XZ / YZ planes in ``generate_point_scan_3d``.
+        """
+        if scan_axis not in (0, 1):
+            raise ValueError("scan_axis must be 0 (X) or 1 (Y).")
+        n_scan = self.galvo_scan_pos[scan_axis]
+        if n_scan == 0:
+            raise ValueError(f"galvo_scan_pos[{scan_axis}] is zero — no pixels on the scan axis.")
+        orig = (self.galvo.n_pixels, self.galvo.n_lines, self.galvo.pixel_sx, self.galvo.pixel_sy,
+                self.galvo.pixel_vx, self.galvo.pixel_vy)
+        try:
+            if scan_axis == 0:
+                start_s = (self.galvo_starts[0], self.galvo_origins[1])
+                pixel_s = (self.dot_steps[0], self.dot_steps[1])
+            else:
+                start_s = (self.galvo_origins[0], self.galvo_starts[1])
+                pixel_s = (self.dot_steps[1], self.dot_steps[0])
+            self.galvo.set_params(sample_rate_hz=None, start_s=start_s, pixel_s=pixel_s,
+                                  pixels_lines=(n_scan, 1), t_ramp_us=None, t_flyback_us=None, t_settle_us=None)
+            fast_axis, slow_axis, gate_ttl = self.galvo.build_scan()
+            # Y scan: the fast axis drove the Y mirror, swap back to (X, Y)
+            galvo_seqs = np.array([fast_axis, slow_axis] if scan_axis == 0 else [slow_axis, fast_axis])
+        finally:
+            n_pixels, n_lines, px, py, vx, vy = orig
+            self.galvo.set_params(sample_rate_hz=None, start_s=(px, py), pixel_s=(vx, vy),
+                                  pixels_lines=(n_pixels, n_lines), t_ramp_us=None, t_flyback_us=None,
+                                  t_settle_us=None)
+        dig_chs = list(lasers) + [self.APD_CH]
+        digital_triggers = np.array([gate_ttl for _ in dig_chs])
+        gates = np.array([gate_ttl, gate_ttl])
+        return digital_triggers, galvo_seqs, dig_chs, [0, 1], n_scan, gates
+
+    def generate_resolft_scan_3d(self, lasers):
+        digital_triggers, galvo_seqs, dig_chs, gv_chs, xy_pos, gates, dwl = self.generate_resolft_scan_2d(lasers)
 
         n_z = self.piezo_scan_pos
         if n_z == 0:
@@ -243,7 +292,7 @@ class TriggerSequence:
         total_pos = xy_pos * n_z
         return digital_3d, galvo_seqs_3d, piezo_seq, dig_chs, gv_chs, [0], total_pos, gates_3d, dwl
 
-    def generate_point_scan_3d(self, lasers, detectors):
+    def generate_point_scan_3d(self, lasers):
         n_z = self.piezo_scan_pos
         if n_z == 0:
             raise ValueError("piezo_scan_pos[0] is zero — no Z planes defined.")
@@ -254,15 +303,15 @@ class TriggerSequence:
         # Determine scan geometry from which galvo axes are active
         if n_x > 0 and n_y > 0:
             # Full XYZ raster: use standard 2-D galvo point scan per plane
-            digital_triggers, galvo_seqs, dig_chs, gv_chs, xy_pos, gates = self.generate_point_scan_2d(lasers, detectors)
+            digital_triggers, galvo_seqs, dig_chs, gv_chs, xy_pos, gates = self.generate_point_scan_2d(lasers)
 
         elif n_x > 0:
             # XZ scan: X galvo scans, Y galvo static at origin
-            digital_triggers, galvo_seqs, dig_chs, gv_chs, xy_pos, gates = self._generate_1d_galvo_point_scan(lasers, detectors, scan_axis=0)
+            digital_triggers, galvo_seqs, dig_chs, gv_chs, xy_pos, gates = self._generate_1d_galvo_point_scan(lasers, scan_axis=0)
 
         elif n_y > 0:
             # YZ scan: Y galvo scans, X galvo static at origin
-            digital_triggers, galvo_seqs, dig_chs, gv_chs, xy_pos, gates = self._generate_1d_galvo_point_scan(lasers, detectors, scan_axis=1)
+            digital_triggers, galvo_seqs, dig_chs, gv_chs, xy_pos, gates = self._generate_1d_galvo_point_scan(lasers, scan_axis=1)
 
         else:
             raise ValueError("Both galvo_scan_pos are zero — at least one galvo axis must scan.")
@@ -291,14 +340,17 @@ class TriggerSequence:
         return (digital_3d, galvo_seqs_3d, piezo_seq,
                 dig_chs, gv_chs, [0], total_pos, gates_3d)
 
-    def generate_labelling_prescan(self, detectors, dwell_s=50e-6, readout_laser=2):
+    def generate_labelling_prescan(self, dwell_s=50e-6, readout_laser=2):
+        """Quick readout-only RESOLFT frame for the labeling measurement: every
+        pixel is one ``dwell_s`` readout window, with the APD and PMT gates on the
+        same window. The GUI TTL timings are restored afterwards."""
         dwell = max(int(round(dwell_s * self.sample_rate)), 1)
         starts, ends = list(self.digital_starts), list(self.digital_ends)
         try:
-            for ch in [readout_laser, 3, 4, 5]:
+            for ch in [readout_laser, self.APD_CH, self.PMT_CH]:
                 self.digital_starts[ch] = 0
                 self.digital_ends[ch] = dwell
-            return self.generate_resolft_scan_2d([readout_laser], detectors)
+            return self.generate_resolft_scan_2d([readout_laser])
         finally:
             self.digital_starts, self.digital_ends = starts, ends
 

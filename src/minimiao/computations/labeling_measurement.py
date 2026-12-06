@@ -28,6 +28,8 @@ class LabellingMeasurement:
         self.logg = logg or logger.setup_logging()
         # pre-scan: readout-only frame, dwell time per pixel
         self.prescan_dwell_s = 50e-6
+        # detector image used to find point sources: 0 = APD, 1 = PMT
+        self.detect_slot = 0
         # point source detection
         self.spot_sigma = 1.0  # px, smoothing before peak finding
         self.spot_min_distance = 2  # px between two point sources
