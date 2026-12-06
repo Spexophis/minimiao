@@ -10,7 +10,7 @@ import numpy as np
 from nidaqmx.constants import Signal, Edge, AcquisitionType, LineGrouping, WAIT_INFINITELY, \
     DataTransferActiveTransferMode, READ_ALL_AVAILABLE
 from nidaqmx.error_codes import DAQmxWarnings
-from nidaqmx.stream_readers import AnalogSingleChannelReader, AnalogMultiChannelReader
+from nidaqmx.stream_readers import AnalogSingleChannelReader, AnalogMultiChannelReader, CounterReader
 from nidaqmx.system import System
 
 from minimiao import run_threads, logger
@@ -45,6 +45,8 @@ class NIDAQ:
         self.pmt_counter = ("/Dev1/ctr1", "/Dev1/PFI3")
         self.pmt_analog_input = 0  # index into analog_input_channels
         self.pmt_thread = None
+        self.counter_readers = []
+        self._read_failed = {}  # ("counter", i) / ("pmt", 0) -> True after a DAQmx read error
         self._photon_counter_length = int(2 ** 16)
 
     def close(self):
@@ -266,6 +268,7 @@ class NIDAQ:
     def prepare_photon_counter(self, digital_pmt: bool):
         counters = [self.apd_counter] + ([self.pmt_counter] if digital_pmt else [])
         self.tasks["photon_counters"] = []
+        self.counter_readers = []
         self.acq_threads = []
         for i in range(len(counters)):
             tsk_name = f"photon_counter_{i}"
@@ -279,7 +282,10 @@ class NIDAQ:
             tsk.timing.cfg_samp_clk_timing(rate=self.sample_rate, source="/Dev1/PFI2",
                                            active_edge=Edge.RISING, sample_mode=self.mode,
                                            samps_per_chan=self.photon_counter_length)
-            tsk.in_stream.input_buf_size = self.photon_counter_length
+            # continuous (live) mode: room for 4 frames so a slow read never loses data
+            n_buf = self.photon_counter_length * (4 if self.mode == AcquisitionType.CONTINUOUS else 1)
+            tsk.in_stream.input_buf_size = n_buf
+            self.counter_readers.append(CounterReader(tsk.in_stream))
         self._active["photon_counters"] = True
 
     def clear_photon_counter(self):
@@ -292,6 +298,7 @@ class NIDAQ:
         self.analog_pmt_data = None
 
     def start_photon_count(self):
+        self._read_failed = {}
         for acq in self.acq_threads:
             if acq:
                 if acq.started:
@@ -321,15 +328,24 @@ class NIDAQ:
         self.logg.info("Photon counting stopped")
 
     def get_photon_counts(self, ind):
+        if self._read_failed.get(("counter", ind)):
+            return
         try:
             avail = self.tasks["photon_counters"][ind].in_stream.avail_samp_per_chan
             if avail > 0:
-                counts = self.tasks["photon_counters"][ind].read(number_of_samples_per_channel=avail, timeout=0.0)
+                counts = np.empty(avail, dtype=np.uint32)
+                self.counter_readers[ind].read_many_sample_uint32(counts, number_of_samples_per_channel=avail,
+                                                                  timeout=0.0)
                 self.counter_data.add_element(counts, avail, ind)
         except nidaqmx.DaqWarning as e:
             self.logg.error("DAQ read error %s: %s", e.error_code, e)
+        except nidaqmx.DaqError as e:
+            # the task is in error (e.g. -200141): report it once and stop polling it
+            self._read_failed[("counter", ind)] = True
+            self.logg.error("Photon counter %s read error %s: %s", ind, e.error_code, e)
 
     def start_pmt_read(self):
+        self._read_failed.pop(("pmt", 0), None)
         if self.pmt_thread:
             if self.pmt_thread.started:
                 self.pmt_thread.resume()
@@ -345,6 +361,8 @@ class NIDAQ:
         self.logg.info("PMT reading stopped")
 
     def get_pmt_voltages(self):
+        if self._read_failed.get(("pmt", 0)):
+            return
         try:
             avail = self.tasks["analog_in"].in_stream.avail_samp_per_chan
             if avail > 0:
@@ -358,6 +376,9 @@ class NIDAQ:
                     pmt_ch = - pmt_ch
                 self.analog_pmt_data.add_element(pmt_ch.tolist(), avail)
         except nidaqmx.DaqWarning as e:
+            self.logg.error("PMT read error %s: %s", e.error_code, e)
+        except nidaqmx.DaqError as e:
+            self._read_failed[("pmt", 0)] = True
             self.logg.error("PMT read error %s: %s", e.error_code, e)
 
     def start_triggers(self):
@@ -412,45 +433,43 @@ class NIDAQ:
             except AssertionError as ae:
                 self.logg.error("Assertion Error: %s", ae)
 
+    def _each_task(self, action):
+        """Run ``action(task)`` on every task, one by one. A DAQmx error on one task
+        (e.g. -200141, data overwritten) is logged and does not stop the others,
+        so a failed run can still be stopped and closed completely."""
+        tasks = []
+        for key in ("analog_out", "analog_in", "photon_counters", "digital_out"):
+            t = self.tasks.get(key)
+            tasks += [(key, x) for x in t] if isinstance(t, list) else [(key, t)]
+        for key, task in tasks:
+            if task is None:
+                continue
+            try:
+                action(key, task)
+            except (nidaqmx.DaqError, nidaqmx.DaqWarning) as e:
+                self.logg.error("DAQ %s (%s): %s", key, getattr(task, "name", "?"), e)
+
     def stop_triggers(self, _close=True):
-        try:
-            if self._active["analog_out"] and self._running["analog_out"]:
-                self.tasks["analog_out"].stop()
-                self._running["analog_out"] = False
-            if self._active["analog_in"] and self._running["analog_in"]:
-                self.tasks["analog_in"].stop()
-                self._running["analog_in"] = False
-            if self._active["photon_counters"] and self._running["photon_counters"]:
-                for task in self.tasks["photon_counters"]:
-                    task.stop()
-                self._running["photon_counters"] = False
-            if self._active["digital_out"] and self._running["digital_out"]:
-                self.tasks["digital_out"].stop()
-                self._running["digital_out"] = False
-        except nidaqmx.DaqWarning as e:
-            self.logg.warning("DaqWarning caught as exception: %s", e)
+        def _stop(key, task):
+            if self._active[key] and self._running[key]:
+                task.stop()
+        self._each_task(_stop)
+        for key in self._running:
+            self._running[key] = False
         if _close:
             self.close_triggers()
 
     def close_triggers(self):
-        try:
-            if self._active["analog_out"]:
-                self.tasks["analog_out"].close()
-                self.tasks["analog_out"] = None
-                self._active["analog_out"] = False
-            if self._active["analog_in"]:
-                self.tasks["analog_in"].close()
-                self.tasks["analog_in"] = None
-                self._active["analog_in"] = False
-                self.analog_reader = None
-            if self._active["photon_counters"]:
-                for task in self.tasks["photon_counters"]:
-                    task.close()
-                    task = None
-                self._active["photon_counters"] = False
-            if self._active["digital_out"]:
-                self.tasks["digital_out"].close()
-                self.tasks["digital_out"] = None
-                self._active["digital_out"] = False
-        except nidaqmx.DaqWarning as e:
-            self.logg.warning("DaqWarning caught as exception: %s", e)
+        def _close(key, task):
+            if self._active[key]:
+                task.close()
+        self._each_task(_close)
+        for key in ("analog_out", "analog_in", "digital_out"):
+            if self._active[key]:
+                self.tasks[key] = None
+        if self._active["analog_in"]:
+            self.analog_reader = None
+        if self._active["photon_counters"]:
+            self.tasks["photon_counters"] = []
+        for key in self._active:
+            self._active[key] = False

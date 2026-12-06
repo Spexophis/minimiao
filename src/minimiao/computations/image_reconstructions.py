@@ -36,7 +36,8 @@ class ImgRecon:
         self.pixel_line_pad = 0
 
         self.live_counts = []
-        self.live_rec = []
+        self._live_rec = []
+        self._dirty = [False] * self.N_SLOTS
         self._reshape_buffer = []
 
         self.lock = threading.Lock()
@@ -45,6 +46,21 @@ class ImgRecon:
     def point_scan_gate_mask(self) -> list:
         """Per-slot gate masks (already shifted by the 1-sample counter latency)."""
         return self._gate_masks
+
+    @property
+    def live_rec(self) -> list:
+        """[APD image, PMT image]. New samples only update ``live_counts``; an
+        image is rebuilt from them when it is read and has new data, so the DAQ
+        read threads stay fast at high sample rates."""
+        with self.lock:
+            for ind, dirty in enumerate(self._dirty):
+                if dirty:
+                    self._dirty[ind] = False
+                    stack = self._gated(ind)
+                    if stack is not None:
+                        self._reshape_buffer[ind][:] = stack
+                        np.sum(self._reshape_buffer[ind], axis=2, out=self._live_rec[ind])
+            return self._live_rec
 
     @property
     def switch_off_gate_mask(self) -> np.ndarray:
@@ -104,7 +120,8 @@ class ImgRecon:
     def prepare_point_scan_live_recon(self):
         ny, nx = self.point_scan_n_lines, self.point_scan_n_pixels
         self.live_counts = [np.zeros(self._scan_gate_len, dtype=np.float32) for _ in range(self.N_SLOTS)]
-        self.live_rec = [np.zeros((ny, nx), dtype=np.float32) for _ in range(self.N_SLOTS)]
+        self._live_rec = [np.zeros((ny, nx), dtype=np.float32) for _ in range(self.N_SLOTS)]
+        self._dirty = [False] * self.N_SLOTS
         self._reshape_buffer = [np.zeros((ny, nx, d), dtype=np.float32) for d in self.point_scan_dwell_samples]
 
     def _gated(self, ind):
@@ -116,18 +133,13 @@ class ImgRecon:
         return per_on.reshape(self.point_scan_n_lines, self.point_scan_n_pixels,
                               self.point_scan_dwell_samples[ind])
 
-    def point_scan_live_recon(self, photon_counts, ind_list, ind, bi_direction: bool = False):
+    def point_scan_live_recon(self, photon_counts, ind_list, ind):
         """Add new samples of slot ``ind`` (0 APD, 1 PMT) at trace positions
-        ``ind_list`` and update that slot's image."""
+        ``ind_list``; the slot's image is rebuilt when ``live_rec`` is read."""
         with self.lock:
             if photon_counts.shape[0] == len(ind_list):
                 self.live_counts[ind][ind_list] = photon_counts
-                stack = self._gated(ind)
-                if stack is not None:
-                    self._reshape_buffer[ind][:] = stack
-                    np.sum(self._reshape_buffer[ind], axis=2, out=self.live_rec[ind])
-                    if bi_direction:
-                        self.live_rec[ind][1::2] = self.live_rec[ind][1::2, ::-1]
+                self._dirty[ind] = True
             else:
                 self.logg.error(f"photon counts = {len(photon_counts)}, indices {len(ind_list)}. ")
 

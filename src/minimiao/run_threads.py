@@ -12,8 +12,9 @@ from PyQt6.QtCore import QThread, pyqtSignal, pyqtSlot
 
 
 class PhotonCountThread(threading.Thread):
+    """Reads one photon counter every ``interval`` s (the DAQ buffers in between)."""
 
-    def __init__(self, daq, ind, interval=0.000001):
+    def __init__(self, daq, ind, interval=0.001):
         threading.Thread.__init__(self)
         self.daq = daq
         self.ind = ind
@@ -86,9 +87,10 @@ class PhotonCountList:
             d = np.asarray(elements, dtype=np.int64)
             self.count_starts[ind] = self.count_ends[ind] % self.count_lens[ind]
             self.count_ends[ind] = (self.count_ends[ind] + num) % self.count_lens[ind]
+            # counter values are cumulative; uint32 wrap-around is undone by the cast
             counts = np.diff(np.insert(d, 0, self.data_lists[ind][-1])).astype(np.uint32)
             self.count_lists[ind].extend(counts.tolist())
-            self.data_lists[ind].extend(elements)
+            self.data_lists[ind].extend(d.tolist())
             if self.count_starts[ind] < self.count_ends[ind]:
                 indices = np.arange(self.count_starts[ind], self.count_ends[ind])
             else:
@@ -96,7 +98,7 @@ class PhotonCountList:
                     (np.arange(self.count_starts[ind], self.count_lens[ind]), np.arange(self.count_ends[ind])))
             self.ind_lists[ind].extend(indices.tolist())
             if self.callback is not None:
-                self.callback(counts, list(indices), ind)
+                self.callback(counts, indices, ind)
 
     def get_last_element(self, ind):
         c = self.data_lists[ind][-1] if self.data_lists[ind][-1] else None
@@ -113,7 +115,7 @@ class PhotonCountList:
 
 class PMTThread(threading.Thread):
 
-    def __init__(self, daq, interval=0.000001):
+    def __init__(self, daq, interval=0.001):
         threading.Thread.__init__(self)
         self.daq = daq
         self.interval = interval
@@ -190,7 +192,7 @@ class PMTList:
                 indices = np.concatenate((np.arange(self.read_start, self.read_len), np.arange(self.read_end)))
             self.ind_list.extend(indices.tolist())
             if self.callback is not None:
-                self.callback(d, list(indices), self.slot)
+                self.callback(d, indices, self.slot)
 
     def get_elements(self):
         return np.array(self.data_list) if self.data_list else None
