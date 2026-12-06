@@ -18,6 +18,7 @@ except ImportError:
 class HGPanel(QWidget):
     Signal_load_target = pyqtSignal()
     Signal_pick_spot = pyqtSignal()
+    Signal_load_spots = pyqtSignal()
     Signal_compute_cgh = pyqtSignal()
     Signal_save_pattern = pyqtSignal()
     Signal_calib_generate = pyqtSignal(int, float)
@@ -98,6 +99,7 @@ class HGPanel(QWidget):
 
         self.QPushButton_CGH_Load = cw.PushButtonWidget('Load Target')
         self.QPushButton_CGH_Pick = cw.PushButtonWidget('Pick Spots')
+        self.QPushButton_CGH_LoadSpots = cw.PushButtonWidget('Load Spots')
         self.QSpinBox_CGH_Iteration = cw.SpinBoxWidget(0, 1024, 1, 32)
         self.QPushButton_CGH_Compute = cw.PushButtonWidget('Compute CGH')
         self.QPushButton_CGH_Save = cw.PushButtonWidget('Save CGH')
@@ -108,8 +110,9 @@ class HGPanel(QWidget):
         cgh_scroll_layout.addWidget(cw.FrameWidget(), 1, 0, 1, 3)
         cgh_scroll_layout.addWidget(self.QPushButton_CGH_Load, 2, 0, 1, 1)
         cgh_scroll_layout.addWidget(self.QPushButton_CGH_Pick, 3, 0, 1, 1)
-        cgh_scroll_layout.addWidget(self.QPushButton_CGH_Compute, 4, 0, 1, 1)
-        cgh_scroll_layout.addWidget(self.QPushButton_CGH_Save, 5, 0, 1, 1)
+        cgh_scroll_layout.addWidget(self.QPushButton_CGH_LoadSpots, 4, 0, 1, 1)
+        cgh_scroll_layout.addWidget(self.QPushButton_CGH_Compute, 5, 0, 1, 1)
+        cgh_scroll_layout.addWidget(self.QPushButton_CGH_Save, 6, 0, 1, 1)
         cgh_scroll_layout.addWidget(cw.LabelWidget(str('Iterations')), 2, 1, 1, 1)
         cgh_scroll_layout.addWidget(self.QSpinBox_CGH_Iteration, 2, 2, 1, 1)
         cgh_scroll_layout.addWidget(cw.LabelWidget(str('Mode')), 3, 1, 1, 1)
@@ -145,6 +148,7 @@ class HGPanel(QWidget):
     def _set_signal_connections(self):
         self.QPushButton_CGH_Load.clicked.connect(self.load_target)
         self.QPushButton_CGH_Pick.clicked.connect(self.pick_spots)
+        self.QPushButton_CGH_LoadSpots.clicked.connect(self.Signal_load_spots.emit)
         self.QPushButton_CGH_Compute.clicked.connect(self.compute_cgh)
         self.QPushButton_CGH_Save.clicked.connect(self.save_pattern)
         self.QPushButton_Calib_Generate.clicked.connect(

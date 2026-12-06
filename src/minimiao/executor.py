@@ -17,6 +17,36 @@ from .acquisitions import ACQUISITIONS
 from .devices import trigger_box as tbx
 
 
+def read_spots_csv(path, default_z=0.0, default_intensity=1.0):
+    """Spots from a CSV with a header row: x from centroid_x_px (or x), y from centroid_y_px (or y),
+    optional z_um and intensity; names from name / cell if present. Returns ([[x, y, z, a]], names)."""
+    import csv
+    with open(path, newline="") as f:
+        rows = [r for r in csv.DictReader(f) if any((v or "").strip() for v in r.values())]
+    if not rows:
+        raise ValueError(f"no spots in {os.path.basename(path)}")
+    cols = {k.strip().lower(): k for k in rows[0].keys() if k}
+
+    def col(*names):
+        return next((cols[n] for n in names if n in cols), None)
+
+    cx, cy = col("centroid_x_px", "x", "x_px"), col("centroid_y_px", "y", "y_px")
+    if cx is None or cy is None:
+        raise ValueError(f"need columns centroid_x_px and centroid_y_px (found: {', '.join(cols)})")
+    cz, ca, cn = col("z_um", "z"), col("intensity"), col("name", "cell")
+    spots, names = [], []
+    for i, r in enumerate(rows):
+        try:
+            x, y = float(r[cx]), float(r[cy])
+        except (TypeError, ValueError):
+            raise ValueError(f"row {i + 2}: x / y not a number ({r[cx]!r}, {r[cy]!r})") from None
+        z = float(r[cz]) if cz and (r[cz] or "").strip() else default_z
+        a = float(r[ca]) if ca and (r[ca] or "").strip() else default_intensity
+        spots.append([x, y, z, a])
+        names.append((r[cn] or "").strip() if cn else str(i))
+    return spots, names
+
+
 class CommandExecutor(QObject):
     sig_progress = pyqtSignal(str)
     sig_slm_shown = pyqtSignal(int)  # worker thread -> GUI: SLM slot now displayed (slot box)
@@ -76,6 +106,7 @@ class CommandExecutor(QObject):
         # Hologram
         self.hg_panel.Signal_load_target.connect(self.load_cgh_target)
         self.hg_panel.Signal_pick_spot.connect(self.pick_cgh_spots)
+        self.hg_panel.Signal_load_spots.connect(self.load_cgh_spots)
         self.hg_panel.Signal_compute_cgh.connect(self.compute_cgh_pattern)
         self.hg_panel.Signal_save_pattern.connect(self.save_cgh_pattern)
         self.hg_panel.Signal_calib_generate.connect(self.generate_calibration_holograms)
@@ -777,6 +808,23 @@ class CommandExecutor(QObject):
     @pyqtSlot()
     def pick_cgh_spots(self):
         self.viewer.start_target_picking()
+
+    @pyqtSlot()
+    def load_cgh_spots(self):
+        """Load spot coordinates (camera px) from a CSV file into the Picked Spots table.
+        Needs columns centroid_x_px and centroid_y_px (or x / y); optional z_um and intensity
+        columns, otherwise the table defaults (Z 0 um, intensity 1) are used."""
+        fn = self.vw.get_file_name()
+        if fn is None:
+            return
+        try:
+            spots, names = read_spots_csv(fn, self.viewer.SPOT_DEFAULT_Z_UM, self.viewer.SPOT_DEFAULT_INTENSITY)
+        except Exception as e:
+            self.logg.error(f"Load spots: {e}")
+            return
+        self.viewer.set_target_spots(spots)
+        self.logg.info(f"Loaded {len(spots)} spot(s) from {os.path.basename(fn)} [index: name, x, y]: "
+                       + "; ".join(f"{i}: {n}, {x:.1f}, {y:.1f}" for i, (n, (x, y, _, _)) in enumerate(zip(names, spots))))
 
     def update_cgh_parameters(self):
         n = self.hg_panel.get_cgh_iterations()

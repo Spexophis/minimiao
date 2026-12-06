@@ -314,6 +314,16 @@ class LiveViewer(QWidget):
         if not self._table_updating:
             self._sync_from_table()
 
+    def set_target_spots(self, spots):
+        """Replace the picked spots with [x, y, z_um, intensity] rows (camera px), e.g. loaded from a file."""
+        self._picking_enabled = False
+        self._table_updating = True
+        self.spot_table.setRowCount(0)
+        for x, y, z, a in spots:
+            self.spot_table.add_row([round(float(x), 2), round(float(y), 2), float(z), float(a)])
+        self._table_updating = False
+        self._sync_from_table()
+
     def _add_spot_row(self, u, v):
         self._table_updating = True
         self.spot_table.add_row([int(u), int(v), self.SPOT_DEFAULT_Z_UM, self.SPOT_DEFAULT_INTENSITY])
