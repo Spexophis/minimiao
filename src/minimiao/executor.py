@@ -53,6 +53,7 @@ class CommandExecutor(QObject):
         # Galvo
         self.ctrl_panel.Signal_galvo_set.connect(self.set_galvo)
         self.ctrl_panel.Signal_scan_calibrate.connect(self.calibrate_scan)
+        self.ctrl_panel.Signal_scan_calibration_use.connect(self.use_scan_calibration)
         # Stand
         self.ctrl_panel.Signal_stand_z_move.connect(self.set_stand_z_position)
         self.ctrl_panel.Signal_obj_corr_move.connect(self.set_obj_corr_position)
@@ -110,19 +111,39 @@ class CommandExecutor(QObject):
     SCAN_CALIBRATION_KEY = "Scan Calibration"  # config: path of the calibration file
 
     def _load_scan_calibration(self):
-        """Load the scan calibration named in the config (if any)."""
-        self.scan_cal = None
+        """Load the scan calibration named in the config (if any) and use it
+        for all scans when Calibrated is checked."""
+        self.scan_cal, self.scan_corrector = None, None
         path = self.config.get(self.SCAN_CALIBRATION_KEY)
         if not path:
             self.logg.info("No galvo scan calibration in the config (Galvo panel: Calibrate Scan)")
             return
         try:
-            self.scan_cal = scan_calibration.ScanCalibration.load(path)
-            sx, sy = self.scan_cal.um_per_volt
-            self.logg.info(f"Scan calibration {path} ({self.scan_cal.info.get('date', '?')}): "
-                           f"X {sx:.4f} um/V, Y {sy:.4f} um/V")
+            self._set_scan_calibration(scan_calibration.ScanCalibration.load(path))
+            self.logg.info(f"Scan calibration {path} ({self.scan_cal.info.get('date', '?')})")
         except Exception as e:
             self.logg.error(f"Scan calibration {path} not loaded: {e}")
+
+    def _set_scan_calibration(self, cal):
+        self.scan_cal = cal
+        self.scan_corrector = scan_calibration.ScanCorrector(cal)
+        self.use_scan_calibration(self.ctrl_panel.use_scan_calibration())
+
+    @pyqtSlot(bool)
+    def use_scan_calibration(self, on: bool):
+        """Scans (and galvo positions) through the scan calibration, or raw volts."""
+        cor = getattr(self, "scan_corrector", None)
+        if on and cor is None:
+            self.trg.scan_corrector = None
+            self.logg.info("Scan calibration: none loaded, scans in raw galvo volts")
+            return
+        self.trg.scan_corrector = cor if on else None
+        if on:
+            self.logg.info(f"Scan calibration in use: {cor.describe()}")
+        else:
+            self.logg.info("Scan calibration off: scans in raw galvo volts")
+        if not self.devs.daq.busy():
+            self.reset_galvo_positions()
 
     CAL_DETECTOR_SLOT = {"APD": 0, "PMT": 1}  # image slots of ImgRecon
 
@@ -133,6 +154,9 @@ class CommandExecutor(QObject):
         image of ``detector`` ("PMT" or "APD")."""
         if self.devs.daq.busy():
             self.logg.error("Calibrate Scan: stop the live view first")
+            return
+        if self.ctrl_panel.get_galvo_fast_axis() != 0:
+            self.logg.error("Calibrate Scan: set Fast Axis to 0 (X) for the calibration scan")
             return
         if detector not in self.CAL_DETECTOR_SLOT:
             self.logg.error(f"Calibrate Scan: unknown detector {detector}")
@@ -146,22 +170,30 @@ class CommandExecutor(QObject):
         self._start_acquisition("Scan Calibration", self._scan_calibration_task, 1, "scan_calibration")
 
     def _scan_calibration_task(self):
+        """One Point Scan frame in raw galvo volts (no calibration), then the fit."""
         prefix = os.path.join(self.path, time.strftime("%H%M%S") + "_scan_calibration")
+        corrector, self.trg.scan_corrector = self.trg.scan_corrector, None
         try:
-            self._prepare_scan(prefix, "point")
-        except Exception as e:
-            self.logg.error(f"Calibrate Scan: error preparing the point scan: {e}")
+            try:
+                self._prepare_scan(prefix, "point")
+            except Exception as e:
+                self.logg.error(f"Calibrate Scan: error preparing the point scan: {e}")
+                self.finish_point_scan()
+                return
+            try:
+                self.devs.daq.run_triggers()
+                self.devs.daq.wait_for_counts()
+            except Exception as e:
+                self.logg.error(f"Calibrate Scan: error running the point scan: {e}")
+                self.finish_point_scan()
+                return
             self.finish_point_scan()
-            return
-        try:
-            self.devs.daq.run_triggers()
-            self.devs.daq.wait_for_counts()
-        except Exception as e:
-            self.logg.error(f"Calibrate Scan: error running the point scan: {e}")
-            self.finish_point_scan()
-            return
-        self.finish_point_scan()
-        self.fit_scan_calibration(self._cal_pitch_um, prefix, self._cal_detector)
+            self.fit_scan_calibration(self._cal_pitch_um, prefix, self._cal_detector)
+        finally:
+            if self.trg.scan_corrector is None and self.scan_corrector is corrector:
+                self.trg.scan_corrector = corrector  # no new calibration: back to the old one
+            if not self.devs.daq.busy():
+                self.reset_galvo_positions()
 
     def fit_scan_calibration(self, pitch_um: float, prefix: str, detector: str = "PMT"):
         """Fit the galvo scan calibration to the last point-scan image of
@@ -206,7 +238,7 @@ class CommandExecutor(QObject):
         for line in cal.summary().splitlines():
             self.logg.info(line)
         self.logg.info(f"Scan calibration ({det} image) written to {prefix}.json / .png")
-        self.scan_cal = cal
+        self._set_scan_calibration(cal)
         self.config[self.SCAN_CALIBRATION_KEY] = prefix + ".json"
         if self.cfd:
             try:
@@ -216,28 +248,26 @@ class CommandExecutor(QObject):
             except Exception as e:
                 self.logg.error(f"Calibrate Scan: config {self.cfd} not updated: {e}")
 
-    def _calibrated_axes(self, x_axis, y_axis, x_unit, y_unit):
-        """um positions of the image columns / rows from the scan calibration
-        (scan curves through the field centre), for XY galvo images."""
-        cal = getattr(self, "scan_cal", None)
-        if cal is None or x_unit != "V" or y_unit != "V" or x_axis is None or y_axis is None:
+    def _calibrated_axes(self):
+        """Scan calibration of the scan being saved (its axes are then in um)."""
+        cor = self.trg.scan_corrector
+        if cor is None:
             return {}
-        x_axis, y_axis = np.asarray(x_axis, dtype=float), np.asarray(y_axis, dtype=float)
-        sx, sy = cal.um_per_volt
-        return {"x_um": cal.scan_curve(0, x_axis), "y_um": cal.scan_curve(1, y_axis),
-                "um_per_volt": np.array([sx, sy]), "scan_calibration": json.dumps(cal.to_dict())}
+        return {"um_per_nominal_volt": cor.scale_um_per_v, "scan_calibration": json.dumps(cor.cal.to_dict())}
 
     def reset_galvo_positions(self):
         g_x, g_y = self.ctrl_panel.get_galvo_positions()
         try:
-            self.devs.daq.set_galvo_position([g_x, g_y], [0, 1])
+            g_x, g_y = self.trg.galvo_command(g_x, g_y)
+            self.devs.daq.set_galvo_position([float(g_x), float(g_y)], [0, 1])
         except Exception as e:
             self.logg.error(f"Galvo Error: {e}")
 
     @pyqtSlot(float, float)
     def set_galvo(self, volt_x: float, volt_y: float):
         try:
-            self.devs.daq.set_galvo_position([volt_x, volt_y], [0, 1])
+            volt_x, volt_y = self.trg.galvo_command(volt_x, volt_y)
+            self.devs.daq.set_galvo_position([float(volt_x), float(volt_y)], [0, 1])
         except Exception as e:
             self.logg.error(f"Galvo Error: {e}")
 
@@ -812,7 +842,7 @@ class CommandExecutor(QObject):
             x_axis, y_axis, x_name, x_unit, y_name, y_unit = self.trg.display_axes
             np.savez(str(fd + r"_" + scan + r"_axes.npz"), x=np.asarray(x_axis), y=np.asarray(y_axis),
                      x_name=f"{x_name} ({x_unit})", y_name=f"{y_name} ({y_unit})",  # image columns / rows
-                     **self._calibrated_axes(x_axis, y_axis, x_unit, y_unit))
+                     **self._calibrated_axes())
             z_check = (getattr(self, "_scan_extra", None) or {}).pop("z_check", None)
             if z_check:
                 np.savez(str(fd + r"_" + scan + r"_z_check.npz"), **z_check)

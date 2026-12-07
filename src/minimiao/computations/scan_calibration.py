@@ -30,7 +30,7 @@ import json
 from dataclasses import dataclass, field
 
 import numpy as np
-from scipy.ndimage import gaussian_filter, gaussian_filter1d, uniform_filter, uniform_filter1d
+from scipy.ndimage import gaussian_filter, gaussian_filter1d, map_coordinates, uniform_filter, uniform_filter1d
 from scipy.signal import find_peaks
 
 
@@ -158,6 +158,77 @@ class ScanCalibration:
         if i.get("warning"):
             lines.append("  " + i["warning"])
         return "\n".join(lines)
+
+
+class ScanCorrector:
+    """Galvo commands that make the scan an ideal one.
+
+    Scan waveforms are built in *nominal* volts: an ideal scanner, linear,
+    with perpendicular axes and the same scale on both, ``scale_um_per_v``
+    (the X scale of the calibration at its field centre):
+
+        position (um) = scale_um_per_v * (nominal - centre)
+
+    ``command(vx, vy)`` turns nominal volts into the galvo command volts that
+    put the spot there according to the calibration (scale of each axis,
+    axis angle and scan nonlinearity corrected). The sample rotation stays.
+    A lookup table of the exact (Newton) solution makes it fast for long
+    waveforms; beyond the calibrated field the correction continues
+    linearly (field-centre slope), so it stays smooth.
+    """
+    N_TABLE = 129
+
+    def __init__(self, cal: ScanCalibration):
+        self.cal = cal
+        self.center = np.asarray(cal.center_v, dtype=float)
+        self.scale_um_per_v = cal.um_per_volt[0]
+        # calibrated field in um: the rectangle inside the scanned area
+        (x0, x1), (y0, y1) = cal.info.get("volt_range_x"), cal.info.get("volt_range_y")
+        t = np.linspace(0, 1, 101)
+        lx, _ = cal.to_um(np.full_like(t, min(x0, x1)), y0 + (y1 - y0) * t)
+        rx, _ = cal.to_um(np.full_like(t, max(x0, x1)), y0 + (y1 - y0) * t)
+        _, by = cal.to_um(x0 + (x1 - x0) * t, np.full_like(t, min(y0, y1)))
+        _, ty = cal.to_um(x0 + (x1 - x0) * t, np.full_like(t, max(y0, y1)))
+        self.um_box = (float(np.max(lx)), float(np.min(rx)), float(np.max(by)), float(np.min(ty)))
+        # nominal-volt box of the table
+        self.lo = self.center + np.array([self.um_box[0], self.um_box[2]]) / self.scale_um_per_v
+        self.hi = self.center + np.array([self.um_box[1], self.um_box[3]]) / self.scale_um_per_v
+        gx = np.linspace(self.lo[0], self.hi[0], self.N_TABLE)
+        gy = np.linspace(self.lo[1], self.hi[1], self.N_TABLE)
+        nx, ny = np.meshgrid(gx, gy, indexing="ij")
+        vx, vy = cal.to_volts(self.scale_um_per_v * (nx - self.center[0]),
+                              self.scale_um_per_v * (ny - self.center[1]))
+        self.table = (vx, vy)
+        # linear continuation outside the table: d(command)/d(nominal) at the centre
+        self.lin = np.linalg.inv(cal.jacobian(*cal.center_v)) * self.scale_um_per_v
+
+    def nominal_to_um(self, v, axis):
+        return self.scale_um_per_v * (np.asarray(v, dtype=float) - self.center[axis])
+
+    def outside(self, vx, vy):
+        """True where nominal volts are outside the calibrated field."""
+        vx, vy = np.asarray(vx, dtype=float), np.asarray(vy, dtype=float)
+        return (vx < self.lo[0]) | (vx > self.hi[0]) | (vy < self.lo[1]) | (vy > self.hi[1])
+
+    def command(self, vx, vy):
+        """Galvo command volts (X, Y) for nominal volts (X, Y)."""
+        vx, vy = np.broadcast_arrays(np.asarray(vx, dtype=float), np.asarray(vy, dtype=float))
+        cx, cy = np.clip(vx, self.lo[0], self.hi[0]), np.clip(vy, self.lo[1], self.hi[1])
+        n = self.N_TABLE - 1
+        coords = np.array([(cx - self.lo[0]) / (self.hi[0] - self.lo[0]) * n,
+                           (cy - self.lo[1]) / (self.hi[1] - self.lo[1]) * n]).reshape(2, -1)
+        out_x = map_coordinates(self.table[0], coords, order=1, mode="nearest").reshape(vx.shape)
+        out_y = map_coordinates(self.table[1], coords, order=1, mode="nearest").reshape(vx.shape)
+        dx, dy = vx - cx, vy - cy
+        out_x = out_x + self.lin[0, 0] * dx + self.lin[0, 1] * dy
+        out_y = out_y + self.lin[1, 0] * dx + self.lin[1, 1] * dy
+        return out_x, out_y
+
+    def describe(self):
+        sx, sy = self.cal.um_per_volt
+        return (f"1 V = {self.scale_um_per_v:.4f} um on both axes (calibration X {sx:.4f}, Y {sy:.4f} um/V, "
+                f"axis angle {90 + self.cal.info.get('skew_deg', 0.0):.3f} deg corrected); calibrated field "
+                f"X {self.lo[0]:.3f} .. {self.hi[0]:.3f} V, Y {self.lo[1]:.3f} .. {self.hi[1]:.3f} V")
 
 
 # ---------------------------------------------------------------------------
@@ -366,7 +437,8 @@ def calibrate_grid(image, x_volts, y_volts, pitch_um=10.0, degree=3, bright=None
                                    f"each (grid period {det['period_x_px']:.1f} x {det['period_y_px']:.1f} px). "
                                    f"Scan a larger field or use a finer step so that several grid squares "
                                    f"are in the image.")
-    degree = int(min(degree, n_vx - 1, n_hy - 1))
+    # few lines: a lower order, so the fit follows the scan and not the noise
+    degree = int(max(1, min(degree, n_vx - 2, n_hy - 2)))
 
     def volts(pts):  # sub-pixel (row, column) -> (Vx, Vy)
         cols, rows = pts[:, 1], pts[:, 0]

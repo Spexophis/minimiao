@@ -44,11 +44,60 @@ class TriggerSequence:
     scan_frame_lead = 0
     display_axes = (None, None, "X Position", "V", "Y Position", "V")
 
+    # Galvo scan calibration (scan_calibration.ScanCorrector) or None. With it,
+    # every galvo waveform is built in nominal volts (an ideal scanner: linear,
+    # perpendicular axes, the same um per volt on X and Y) and turned into the
+    # command volts by the calibration just before it is returned; the image
+    # axes are in um.
+    scan_corrector = None
+
     def _set_scan_geometry(self, n_lines, n_pixels, line_pad=0, frame_lead=0, axes=None):
         self.scan_shape = (int(n_lines), int(n_pixels))
         self.scan_line_pad = int(line_pad)
         self.scan_frame_lead = int(frame_lead)
-        self.display_axes = axes or (self.dot_pos[0], self.dot_pos[1], "X Position", "V", "Y Position", "V")
+        if axes is None:
+            if self.scan_corrector is not None:
+                cor = self.scan_corrector
+                axes = (cor.nominal_to_um(self.dot_pos[0], 0), cor.nominal_to_um(self.dot_pos[1], 1),
+                        "X Position", "um", "Y Position", "um")
+            else:
+                axes = (self.dot_pos[0], self.dot_pos[1], "X Position", "V", "Y Position", "V")
+        self.display_axes = axes
+
+    def _lateral_axis(self, volts, axis):
+        """Image axis of a galvo scan direction: volts, or um with the calibration."""
+        if self.scan_corrector is None:
+            return volts
+        return self.scan_corrector.nominal_to_um(volts, axis)
+
+    def galvo_command(self, vx, vy):
+        """Galvo command volts for nominal volts (X, Y): through the scan
+        calibration when one is in use, else unchanged."""
+        if self.scan_corrector is None:
+            return vx, vy
+        return self.scan_corrector.command(vx, vy)
+
+    def _galvo_out(self, seqs):
+        """Galvo waveforms (rows: galvo X, galvo Y) in nominal volts -> command volts."""
+        if self.scan_corrector is None:
+            return seqs
+        seqs = np.asarray(seqs, dtype=float)
+        if seqs.ndim != 2 or seqs.shape[0] != 2:
+            raise ValueError("The scan calibration needs the waveforms of both galvos")
+        cor = self.scan_corrector
+        # the image pixels (not the turn-arounds) should be inside the calibrated field
+        px = [float(np.min(self.dot_pos[0])), float(np.max(self.dot_pos[0]))] if self.dot_pos[0].size else [0.0]
+        py = [float(np.min(self.dot_pos[1])), float(np.max(self.dot_pos[1]))] if self.dot_pos[1].size else [0.0]
+        corners = np.array([(x, y) for x in px for y in py])
+        if np.any(cor.outside(corners[:, 0], corners[:, 1])):
+            self.logg.warning("Scan leaves the calibrated field "
+                              f"(X {cor.lo[0]:.3f} .. {cor.hi[0]:.3f} V, Y {cor.lo[1]:.3f} .. {cor.hi[1]:.3f} V): "
+                              "outside it only the field-centre scale and axis angle are corrected")
+        vx, vy = cor.command(seqs[0], seqs[1])
+        v_max = float(self.galvo.gs.max_command_voltage_v)
+        if max(np.max(np.abs(vx)), np.max(np.abs(vy))) > v_max:
+            raise ValueError(f"Calibrated galvo commands exceed +-{v_max:g} V; reduce the scan range")
+        return np.array([vx, vy])
 
     def _galvo_tau_samples(self, n_tau):
         """``n_tau`` galvo time constants (closed-loop bandwidth model) in samples."""
@@ -288,7 +337,12 @@ class TriggerSequence:
         gates = np.pad(gates, ((0, 0), (lead_x.size, 0)))
         self._set_scan_geometry(self.galvo_scan_pos[1], self.galvo_scan_pos[0],
                                 self.resolft_line_pad, self.resolft_frame_lead)
-        return digital_triggers, convert_list(galvo_sequences, self.galvo_fast_axis), dig_chs, gv_chs, pos, gates, dwl
+        galvo_out = convert_list(galvo_sequences, self.galvo_fast_axis)
+        if len(gv_chs) == 2:
+            galvo_out = self._galvo_out(galvo_out)
+        elif self.scan_corrector is not None:
+            raise ValueError("RESOLFT scan with one galvo axis: the scan calibration needs both")
+        return digital_triggers, galvo_out, dig_chs, gv_chs, pos, gates, dwl
 
     def generate_section_scan(self, lasers, axis=0):
         """
@@ -356,7 +410,7 @@ class TriggerSequence:
         z_seq = np.concatenate([lead_z] + z_seq)
         hold = np.full(lat_seq.size, float(self.galvo_origins[1 - axis]))
         galvo = [lat_seq, hold] if axis == 0 else [hold, lat_seq]
-        galvo = convert_list(galvo, self.galvo_fast_axis)
+        galvo = self._galvo_out(convert_list(galvo, self.galvo_fast_axis))
         analog = np.vstack((galvo, z_seq))
         line_d = np.pad(np.tile(dtr_c, nx), ((0, 0), (0, pad)))
         line_g = np.pad(np.tile(gates_c, nx), ((0, 0), (0, pad)))
@@ -364,7 +418,8 @@ class TriggerSequence:
         gates = np.pad(np.tile(line_g, nz), ((0, 0), (lead, 0)))
         name = "X" if axis == 0 else "Y"
         self._set_scan_geometry(nz, nx, pad, lead,
-                                axes=(lat, z_v * self.piezo_conv_factor, f"{name} Position", "V", "Z", "um"))
+                                axes=(self._lateral_axis(lat, axis), z_v * self.piezo_conv_factor,
+                                      f"{name} Position", "V" if self.scan_corrector is None else "um", "Z", "um"))
         return digital_triggers, analog, dig_chs, [0, 1, 2], nx * nz, gates, dwl
 
     def _frame_lead_in(self, x0, y0, x1, y1, hold):
@@ -400,7 +455,8 @@ class TriggerSequence:
         digital_triggers = np.array([gate_ttl for _ in digital_channels])
         gates = np.array([gate_ttl, gate_ttl])
         self._set_scan_geometry(self.galvo_scan_pos[1], self.galvo_scan_pos[0])
-        return digital_triggers, convert_list(galvo_sequences, self.galvo_fast_axis), digital_channels, gv_chs, pos, gates
+        return (digital_triggers, self._galvo_out(convert_list(galvo_sequences, self.galvo_fast_axis)),
+                digital_channels, gv_chs, pos, gates)
 
     def _generate_1d_galvo_point_scan(self, lasers, scan_axis: int):
         """
@@ -434,7 +490,7 @@ class TriggerSequence:
         dig_chs = list(lasers) + [self.APD_CH]
         digital_triggers = np.array([gate_ttl for _ in dig_chs])
         gates = np.array([gate_ttl, gate_ttl])
-        return digital_triggers, galvo_seqs, dig_chs, [0, 1], n_scan, gates
+        return digital_triggers, self._galvo_out(galvo_seqs), dig_chs, [0, 1], n_scan, gates
 
     def generate_resolft_scan_3d(self, lasers):
         digital_triggers, galvo_seqs, dig_chs, gv_chs, xy_pos, gates, dwl = self.generate_resolft_scan_2d(lasers)

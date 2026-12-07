@@ -14,6 +14,7 @@ from . import custom_widgets as cw
 class ControlPanel(QWidget):
     Signal_galvo_set = pyqtSignal(float, float)
     Signal_scan_calibrate = pyqtSignal(float, str)  # grid pitch um, detector "PMT" / "APD"
+    Signal_scan_calibration_use = pyqtSignal(bool)
     Signal_stand_z_move = pyqtSignal(int)
     Signal_obj_corr_move = pyqtSignal(int)
     Signal_piezo_move = pyqtSignal(str, float)
@@ -123,6 +124,8 @@ class ControlPanel(QWidget):
         self.QDoubleSpinBox_grid_pitch = cw.DoubleSpinBoxWidget(0.1, 1000, 0.1, 2, 10.0)
         self.QPushButton_scan_calibrate = cw.PushButtonWidget("Calibrate Scan")
         self.QComboBox_cal_detector = cw.ComboBoxWidget(list_items=["PMT", "APD"])
+        self.QCheckBox_use_scan_calibration = cw.CheckBoxWidget("Calibrated")
+        self.QCheckBox_use_scan_calibration.setChecked(True)
 
         galvo_scroll_layout.addWidget(cw.LabelWidget(str('Galvo Scanner')), 0, 0)
         galvo_scroll_layout.addWidget(cw.LabelWidget(str('Axis - X')), 0, 1)
@@ -156,6 +159,7 @@ class ControlPanel(QWidget):
         galvo_scroll_layout.addWidget(self.QPushButton_scan_calibrate, 11, 2)
         galvo_scroll_layout.addWidget(cw.LabelWidget(str('Calib Detector')), 12, 0)
         galvo_scroll_layout.addWidget(self.QComboBox_cal_detector, 12, 1)
+        galvo_scroll_layout.addWidget(self.QCheckBox_use_scan_calibration, 12, 2)
 
         group_layout = QHBoxLayout(group)
         group_layout.addWidget(piezo_scroll_area)
@@ -313,6 +317,7 @@ class ControlPanel(QWidget):
         self.QPushButton_save_galvo_scan_presets.clicked.connect(self.save_galvo_scan_preset)
         self.QPushButton_save_new_galvo_scan_preset.clicked.connect(self.create_new_galvo_preset)
         self.QPushButton_scan_calibrate.clicked.connect(self.calibrate_scan)
+        self.QCheckBox_use_scan_calibration.toggled.connect(self.Signal_scan_calibration_use.emit)
         self.QPushButton_stand_z.clicked.connect(self.set_stand_z)
         self.QPushButton_obj_corr.clicked.connect(self.set_obj_corr)
         self.QDoubleSpinBox_stage_z.valueChanged.connect(self.set_piezo_z)
@@ -362,6 +367,9 @@ class ControlPanel(QWidget):
     def calibrate_scan(self):
         self.Signal_scan_calibrate.emit(self.QDoubleSpinBox_grid_pitch.value(),
                                         self.QComboBox_cal_detector.currentText())
+
+    def use_scan_calibration(self):
+        return self.QCheckBox_use_scan_calibration.isChecked()
 
     def get_galvo_scan_set(self):
         return self.QComboBox_galvo_scan_presets.currentText()
