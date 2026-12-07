@@ -66,6 +66,23 @@ class PMT2100Error(RuntimeError):
     pass
 
 
+def _guide_param_info(param_id):
+    """Parameter info from the PMT1000 series user guide, for SDKs without GetParamInfo:
+    (type, available, read_only, min, max, default)."""
+    if param_id in _GAIN.values():
+        return TYPE_DOUBLE, True, False, 0.0, 100.0, 0.0
+    if param_id in _ENABLE.values():
+        return TYPE_LONG, True, False, 0.0, 1.0, 0.0
+    if param_id in _BANDWIDTH.values():
+        return TYPE_DOUBLE, True, False, min(BANDWIDTHS_HZ), max(BANDWIDTHS_HZ), max(BANDWIDTHS_HZ)
+    if param_id in _OFFSET.values():
+        return TYPE_DOUBLE, True, False, -1.5, 1.5, 0.0
+    if param_id in _SAFETY.values():
+        return TYPE_LONG, False, True, 0.0, 1.0, 0.0  # PMT1000 series: no trip circuit
+    # read-only values (gain volts, current offset / bandwidth, serial, connected mask)
+    return TYPE_DOUBLE, True, True, 0.0, 0.0, 0.0
+
+
 class ThorlabsPMT2100:
     """One PMT (``channel`` 1-6) on the Thorlabs PMT2100 SDK, e.g. a PMT1001 (channel 1)."""
 
@@ -130,11 +147,30 @@ class ThorlabsPMT2100:
             "StatusPosition": [P(L)], "PostflightPosition": [],
             "ReadPosition": [ctypes.c_int, P(D)], "GetLastErrorMsg": [ctypes.c_wchar_p, L],
         }
+        # functions the driver cannot work without; the others are used if the DLL exports them
+        required = {"FindDevices", "SelectDevice", "TeardownDevice", "SetParam", "GetParam",
+                    "PreflightPosition", "SetupPosition", "StartPosition", "StatusPosition",
+                    "PostflightPosition"}
+        self._has = set()
+        missing = []
         for name, args in sig.items():
-            f = getattr(d, name)
+            try:
+                f = getattr(d, name)
+            except AttributeError:
+                if name in required:
+                    missing.append(name)
+                continue
             f.argtypes, f.restype = args, L
+            self._has.add(name)
+        if missing:
+            raise PMT2100Error(f"PMT2100 SDK DLL {getattr(d, '_name', '')} lacks {', '.join(missing)}")
+        absent = sorted(set(sig) - self._has)
+        if absent:
+            self.logg.info(f"PMT2100 SDK: optional functions not exported: {', '.join(absent)}")
 
     def _last_error(self):
+        if "GetLastErrorMsg" not in self._has:
+            return ""
         buf = ctypes.create_unicode_buffer(512)
         try:
             self._dll.GetLastErrorMsg(buf, len(buf))
@@ -180,7 +216,10 @@ class ThorlabsPMT2100:
 
     # ------------------------------------------------------------------ parameters
     def param_info(self, param_id):
-        """(type, available, read_only, min, max, default) of a parameter."""
+        """(type, available, read_only, min, max, default) of a parameter; from GetParamInfo,
+        or from the PMT1000 series user guide if the DLL does not export it."""
+        if "GetParamInfo" not in self._has:
+            return _guide_param_info(param_id)
         t, a, r = ctypes.c_long(), ctypes.c_long(), ctypes.c_long()
         mn, mx, df = ctypes.c_double(), ctypes.c_double(), ctypes.c_double()
         self._check(self._dll.GetParamInfo(param_id, ctypes.byref(t), ctypes.byref(a), ctypes.byref(r),
