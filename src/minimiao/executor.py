@@ -105,12 +105,26 @@ class CommandExecutor(QObject):
         except Exception as e:
             self.logg.error(f"Initial setup Error: {e}")
         self._show_pmt_status()  # PMT panel: state read from the PMT (off at start)
+        self._send_scan_constants()
         self._load_scan_calibration()
 
     # ------------------------------------------------------------------
     # Galvo scan calibration (um per volt, scan curves) from a grid image
     # ------------------------------------------------------------------
     SCAN_CALIBRATION_KEY = "Scan Calibration"  # config: path of the calibration file
+
+    def _send_scan_constants(self):
+        """Timing rules of the scan generator, for the Galvo panel's readouts."""
+        try:
+            trg = self.trg
+            lag = bool(trg.point_scan_lag_compensation)
+            self.ctrl_panel.set_scan_constants(
+                tau_us=1e6 / (2 * np.pi * float(trg.galvo.gs.closed_loop_bandwidth_Hz)),
+                run_in_tau=float(trg.point_scan_run_in_tau) if lag else 0.0, lag_tau=1.0 if lag else 0.0,
+                line_settle_tau=float(trg.resolft_line_settle_tau), pixel_settle_tau=float(trg.resolft_pixel_settle_tau),
+                apd_ch=trg.APD_CH, pmt_ch=trg.PMT_CH)
+        except Exception as e:
+            self.logg.error(f"Galvo panel timing constants: {e}")
 
     def _calibration_status(self, on):
         """Galvo panel calibration line: "short\ndetails" (details as tooltip)."""

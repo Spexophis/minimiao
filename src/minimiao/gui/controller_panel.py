@@ -38,6 +38,7 @@ class ControlPanel(QWidget):
         self.load_spinbox_values()
         self.digital_timing_presets = self.load_digital_timing_presets()
         self._set_signal_connections()
+        self.update_scan_summary()
 
     def _setup_ui(self):
         main_layout = QVBoxLayout(self)
@@ -119,6 +120,8 @@ class ControlPanel(QWidget):
         self.QSpinBox_galvo_step_response = cw.SpinBoxWidget(0, 2000, 1, 320)  # RESOLFT pixel step
         self.QSpinBox_resolft_return_time = cw.SpinBoxWidget(0, 5000, 1, 320)  # RESOLFT line return
         self.QSpinBox_galvo_fast_axis = cw.SpinBoxWidget(0, 1, 1, 0)
+        self.QLabel_confocal_timing = cw.LabelWidget(str(''))  # time per confocal frame
+        self.QLabel_resolft_timing = cw.LabelWidget(str(''))  # time per RESOLFT frame
         self.QDoubleSpinBox_grid_pitch = cw.DoubleSpinBoxWidget(0.1, 1000, 0.1, 2, 10.0)
         self.QPushButton_scan_calibrate = cw.PushButtonWidget("Calibrate Scan")
         self.QComboBox_cal_detector = cw.ComboBoxWidget(list_items=["PMT", "APD"])
@@ -142,6 +145,8 @@ class ControlPanel(QWidget):
             (cw.LabelWidget(str('Galvo StpResp / us')), self.QSpinBox_galvo_step_response, None),
             (cw.LabelWidget(str('Galvo Return / us')), self.QSpinBox_resolft_return_time, None),
             (cw.LabelWidget(str('Fast Axis')), self.QSpinBox_galvo_fast_axis, None),
+            (cw.LabelWidget(str('Confocal Frame')), self.QLabel_confocal_timing, None),
+            (cw.LabelWidget(str('RESOLFT Frame')), self.QLabel_resolft_timing, None),
             (cw.LabelWidget(str('Grid Pitch / um')), self.QDoubleSpinBox_grid_pitch, self.QPushButton_scan_calibrate),
             (cw.LabelWidget(str('Calib Detector')), self.QComboBox_cal_detector, self.QPushButton_use_scan_calibration),
         ]
@@ -305,6 +310,19 @@ class ControlPanel(QWidget):
         self.QDoubleSpinBox_galvo_y.valueChanged.connect(self.set_galvo_y)
         self.QPushButton_scan_calibrate.clicked.connect(self.calibrate_scan)
         self.QPushButton_use_scan_calibration.toggled.connect(self.Signal_scan_calibration_use.emit)
+        # scan readouts follow every value they depend on
+        for box in [b for b, _, _ in self._galvo_boxes()] + [
+                self.QSpinBox_galvo_ramp_time, self.QSpinBox_galvo_return_time, self.QSpinBox_galvo_step_response,
+                self.QSpinBox_resolft_return_time, self.QSpinBox_daq_sample_rate,
+                self.QDoubleSpinBox_ttl_start_on_405, self.QDoubleSpinBox_ttl_stop_on_405,
+                self.QDoubleSpinBox_ttl_start_off_488, self.QDoubleSpinBox_ttl_stop_off_488,
+                self.QDoubleSpinBox_ttl_start_read_488, self.QDoubleSpinBox_ttl_stop_read_488,
+                self.QDoubleSpinBox_ttl_start_apd, self.QDoubleSpinBox_ttl_stop_apd,
+                self.QDoubleSpinBox_ttl_start_pmt, self.QDoubleSpinBox_ttl_stop_pmt]:
+            box.valueChanged.connect(self.update_scan_summary)
+        for rb in (self.QRadioButton_laser_405, self.QRadioButton_laser_488_0, self.QRadioButton_laser_488_1):
+            rb.toggled.connect(self.update_scan_summary)
+        self.QComboBox_pmt_mode.currentIndexChanged.connect(self.update_scan_summary)
         self.QPushButton_stand_z.clicked.connect(self.set_stand_z)
         self.QPushButton_obj_corr.clicked.connect(self.set_obj_corr)
         self.QDoubleSpinBox_stage_z.valueChanged.connect(self.set_piezo_z)
@@ -400,6 +418,65 @@ class ControlPanel(QWidget):
         self.QLabel_galvo_range.setText(f"Scan Range / {unit}")
         self.QLabel_galvo_step.setText(f"Focal Step / {unit}")
         self.QLabel_galvo_offset.setText(f"Offset / {unit}")
+        self.update_scan_summary()
+
+    # timing constants of the scan generator (set by the executor from it)
+    _scan_consts = {"tau_us": 159.2, "run_in_tau": 4.0, "lag_tau": 1.0, "line_settle_tau": 5.0,
+                    "pixel_settle_tau": 0.0, "apd_ch": 3, "pmt_ch": 5}
+
+    def set_scan_constants(self, **consts):
+        self._scan_consts = {**self._scan_consts, **consts}
+        self.update_scan_summary()
+
+    @staticmethod
+    def _n_pixels(origin, size, step):
+        if step <= 0 or size <= 0:
+            return 0
+        return int(np.arange(origin - size / 2, origin + size / 2, step).size)
+
+    @staticmethod
+    def _fmt_time(us):
+        if us < 1e3:
+            return f"{us:.1f} us"
+        if us < 1e6:
+            return f"{us / 1e3:.2f} ms"
+        if us < 60e6:
+            return f"{us / 1e6:.2f} s"
+        return f"{us / 60e6:.1f} min"
+
+    @pyqtSlot()
+    def update_scan_summary(self, *_):
+        """Time per confocal / RESOLFT frame (from the scan generator's timing
+        rules; details in the tooltips)."""
+        try:
+            origins, sizes, steps, _, times = self.get_galvo_scan_parameters()
+            nx, ny = (self._n_pixels(o, r, st) for o, r, st in zip(origins, sizes, steps))
+            sr = self.QSpinBox_daq_sample_rate.value() * 1e3
+            if sr <= 0 or not nx or not ny:
+                self.QLabel_confocal_timing.setText("")
+                self.QLabel_resolft_timing.setText("")
+                return
+            c = self._scan_consts
+            tau = c["tau_us"]
+            ramp, fly, step_us, ret = times
+            dwell = 1e6 / sr
+            line = ramp + (c["run_in_tau"] + c["lag_tau"]) * tau + nx * dwell + fly
+            self.QLabel_confocal_timing.setText(self._fmt_time(ny * line))
+            self.QLabel_confocal_timing.setToolTip(f"{nx} x {ny} px, {dwell:.3g} us per pixel (one DAQ sample), "
+                                                   f"line {self._fmt_time(line)}")
+            _, ends = self.get_digital_parameters()
+            chs = self.get_lasers() + [c["apd_ch"]] + ([c["pmt_ch"]] if self.pmt_enabled() else [])
+            ttl = max(ends[ch] for ch in chs) * 1e6
+            cycle = c["pixel_settle_tau"] * tau + ttl + step_us
+            line_r = nx * cycle + max(ret - step_us, 0) + c["line_settle_tau"] * tau
+            self.QLabel_resolft_timing.setText(self._fmt_time(ny * line_r))
+            self.QLabel_resolft_timing.setToolTip(f"{nx} x {ny} px, {self._fmt_time(cycle)} per pixel "
+                                                  f"(trigger cycle of the selected lasers + step), "
+                                                  f"line {self._fmt_time(line_r)}")
+        except Exception as e:
+            self.QLabel_confocal_timing.setText("")
+            self.QLabel_resolft_timing.setText("")
+            self.QLabel_confocal_timing.setToolTip(str(e))
 
     def _set_galvo_tooltips(self):
         tips = {
