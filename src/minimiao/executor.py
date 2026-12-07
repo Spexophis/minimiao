@@ -27,6 +27,7 @@ class CommandExecutor(QObject):
     sig_dm_cmd_added = pyqtSignal(int)
     sig_piezo_z = pyqtSignal(float)
     sig_galvo_units = pyqtSignal(object)  # (um per V, centre X, centre Y) or None
+    sig_cal_status = pyqtSignal(str)
 
     def __init__(self, dev, cwd, cmp, path, config, logg=None, cf=None):
         super().__init__()
@@ -56,6 +57,7 @@ class CommandExecutor(QObject):
         self.ctrl_panel.Signal_scan_calibrate.connect(self.calibrate_scan)
         self.ctrl_panel.Signal_scan_calibration_use.connect(self.use_scan_calibration)
         self.sig_galvo_units.connect(self.ctrl_panel.set_galvo_units)
+        self.sig_cal_status.connect(self.ctrl_panel.set_calibration_status)
         # Stand
         self.ctrl_panel.Signal_stand_z_move.connect(self.set_stand_z_position)
         self.ctrl_panel.Signal_obj_corr_move.connect(self.set_obj_corr_position)
@@ -105,12 +107,40 @@ class CommandExecutor(QObject):
         except Exception as e:
             self.logg.error(f"Initial setup Error: {e}")
         self._show_pmt_status()  # PMT panel: state read from the PMT (off at start)
+        self._send_scan_constants()
         self._load_scan_calibration()
 
     # ------------------------------------------------------------------
     # Galvo scan calibration (um per volt, scan curves) from a grid image
     # ------------------------------------------------------------------
     SCAN_CALIBRATION_KEY = "Scan Calibration"  # config: path of the calibration file
+
+    def _send_scan_constants(self):
+        """Timing rules of the scan generator, for the Galvo panel's readouts."""
+        try:
+            trg = self.trg
+            lag = bool(trg.point_scan_lag_compensation)
+            self.ctrl_panel.set_scan_constants(
+                tau_us=1e6 / (2 * np.pi * float(trg.galvo.gs.closed_loop_bandwidth_Hz)),
+                run_in_tau=float(trg.point_scan_run_in_tau) if lag else 0.0, lag_tau=1.0 if lag else 0.0,
+                line_settle_tau=float(trg.resolft_line_settle_tau), pixel_settle_tau=float(trg.resolft_pixel_settle_tau),
+                apd_ch=trg.APD_CH, pmt_ch=trg.PMT_CH)
+        except Exception as e:
+            self.logg.error(f"Galvo panel timing constants: {e}")
+
+    def _calibration_status(self, on):
+        cor, path = getattr(self, "scan_corrector", None), self.config.get(self.SCAN_CALIBRATION_KEY, "")
+        if cor is None:
+            return "No scan calibration: galvo volts. Calibrate with a square grid."
+        cal = cor.cal
+        sx, sy = cal.um_per_volt
+        name = f"{os.path.basename(path)} ({cal.info.get('date', '?')[:16]})"
+        if not on:
+            return f"Calibration off: raw galvo volts. Available: {name}"
+        field = ("linear (scale, axis angle)" if cor.linear else
+                 f"nonlinearity corrected in X {cor.lo[0]:.2f}..{cor.hi[0]:.2f} V, Y {cor.lo[1]:.2f}..{cor.hi[1]:.2f} V")
+        return (f"In use: {cor.scale_um_per_v:.3f} um/V on X and Y (measured X {sx:.3f}, Y {sy:.3f}), "
+                f"axis {90 + cal.info.get('skew_deg', 0.0):.2f} -> 90 deg, {field}. {name}")
 
     def _load_scan_calibration(self):
         """Load the scan calibration named in the config (if any) and use it
@@ -119,6 +149,7 @@ class CommandExecutor(QObject):
         path = self.config.get(self.SCAN_CALIBRATION_KEY)
         if not path:
             self.logg.info("No galvo scan calibration in the config (Galvo panel: Calibrate Scan)")
+            self.sig_cal_status.emit(self._calibration_status(False))
             return
         try:
             self._set_scan_calibration(scan_calibration.ScanCalibration.load(path))
@@ -135,6 +166,7 @@ class CommandExecutor(QObject):
     def use_scan_calibration(self, on: bool):
         """Scans (and galvo positions) through the scan calibration, or raw volts."""
         cor = getattr(self, "scan_corrector", None)
+        self.sig_cal_status.emit(self._calibration_status(on))
         if on and cor is None:
             self.trg.scan_corrector = None
             self.sig_galvo_units.emit(None)
@@ -243,8 +275,8 @@ class CommandExecutor(QObject):
         for line in cal.summary().splitlines():
             self.logg.info(line)
         self.logg.info(f"Scan calibration ({det} image) written to {prefix}.json / .png")
-        self._set_scan_calibration(cal)
         self.config[self.SCAN_CALIBRATION_KEY] = prefix + ".json"
+        self._set_scan_calibration(cal)
         if self.cfd:
             try:
                 with open(self.cfd, "w") as f:

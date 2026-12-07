@@ -5,6 +5,8 @@
 
 import json
 
+import numpy as np
+
 from PyQt6.QtCore import pyqtSignal, pyqtSlot, Qt
 from PyQt6.QtWidgets import QSplitter, QWidget, QHBoxLayout, QVBoxLayout, QSpinBox, QDoubleSpinBox
 
@@ -37,6 +39,11 @@ class ControlPanel(QWidget):
         self.galvo_scan_presets = self.load_galvo_scan_presets()
         self.digital_timing_presets = self.load_digital_timing_presets()
         self._set_signal_connections()
+        # square pixels if the restored X / Y pixels are equal
+        self.QCheckBox_square_pixels.setChecked(
+            abs(self.QDoubleSpinBox_dot_step_x.value() - self.QDoubleSpinBox_dot_step_y.value()) < 1e-12)
+        self._square_pixels()
+        self.update_scan_summary()
 
     def _setup_ui(self):
         main_layout = QVBoxLayout(self)
@@ -105,69 +112,117 @@ class ControlPanel(QWidget):
 
         self.QSpinBox_galvo_frequency = cw.SpinBoxWidget(0, 300, 1, 100)
         self.QLCDNumber_galvo_frequency = cw.LCDNumberWidget(0, 3)
+        # scan field (both scans): centre, size, pixel; in um with the scan calibration
         self.QDoubleSpinBox_galvo_x = cw.DoubleSpinBoxWidget(-10, 10, 0.0001, 5, 0)
         self.QDoubleSpinBox_galvo_y = cw.DoubleSpinBoxWidget(-10, 10, 0.0001, 5, 0)
         self.QDoubleSpinBox_galvo_range_x = cw.DoubleSpinBoxWidget(-10, 10, 0.0001, 5, 0.4)
         self.QDoubleSpinBox_galvo_range_y = cw.DoubleSpinBoxWidget(-10, 10, 0.0001, 5, 0.4)
         self.QDoubleSpinBox_dot_step_x = cw.DoubleSpinBoxWidget(-10, 10, 0.0001, 5, 0.01720)
         self.QDoubleSpinBox_dot_step_y = cw.DoubleSpinBoxWidget(-10, 10, 0.0001, 5, 0.01720)
+        self.QCheckBox_square_pixels = cw.CheckBoxWidget("Square")
+        self.QCheckBox_square_pixels.setChecked(True)
+        self.QLabel_scan_pixels = cw.LabelWidget(str(''))
+        # confocal (continuous point scan)
+        self.QSpinBox_galvo_ramp_time = cw.SpinBoxWidget(0, 2000, 1, 240)
+        self.QSpinBox_galvo_return_time = cw.SpinBoxWidget(0, 5000, 1, 320)
+        self.QSpinBox_galvo_fast_axis = cw.SpinBoxWidget(0, 1, 1, 0)
+        self.QLabel_confocal_timing = cw.LabelWidget(str(''))
+        # RESOLFT (galvo stepped, one trigger cycle per pixel)
+        self.QSpinBox_galvo_step_response = cw.SpinBoxWidget(0, 2000, 1, 320)
+        self.QSpinBox_resolft_return_time = cw.SpinBoxWidget(0, 5000, 1, 320)
         self.QDoubleSpinBox_galvo_offset_x = cw.DoubleSpinBoxWidget(-10, 10, 0.0001, 5, 0.0)
         self.QDoubleSpinBox_galvo_offset_y = cw.DoubleSpinBoxWidget(-10, 10, 0.0001, 5, 0.0)
-        self.QSpinBox_galvo_ramp_time = cw.SpinBoxWidget(0, 2000, 1, 240)
-        self.QSpinBox_galvo_step_response = cw.SpinBoxWidget(0, 2000, 1, 320)
-        self.QSpinBox_galvo_return_time = cw.SpinBoxWidget(0, 2000, 1, 320)
-        self.QSpinBox_galvo_fast_axis = cw.SpinBoxWidget(0, 1, 1, 0)
-        self.QComboBox_galvo_scan_presets = cw.ComboBoxWidget(list_items=[], length=200)
-        self.QPushButton_save_galvo_scan_presets = cw.PushButtonWidget("Save Scan")
-        self.QLineEdit_new_galvo_scan_preset = cw.LineEditWidget()
-        self.QPushButton_save_new_galvo_scan_preset = cw.PushButtonWidget("New Scan")
+        self.QLabel_resolft_timing = cw.LabelWidget(str(''))
+        for lb in (self.QLabel_scan_pixels, self.QLabel_confocal_timing, self.QLabel_resolft_timing):
+            lb.setWordWrap(True)
+        # scan calibration
+        self.QLabel_calibration_status = cw.LabelWidget(str('No scan calibration: galvo volts'))
+        self.QLabel_calibration_status.setWordWrap(True)
         self.QDoubleSpinBox_grid_pitch = cw.DoubleSpinBoxWidget(0.1, 1000, 0.1, 2, 10.0)
         self.QPushButton_scan_calibrate = cw.PushButtonWidget("Calibrate Scan")
         self.QComboBox_cal_detector = cw.ComboBoxWidget(list_items=["PMT", "APD"])
         self.QCheckBox_use_scan_calibration = cw.CheckBoxWidget("Calibrated")
         self.QCheckBox_use_scan_calibration.setChecked(True)
+        # presets
+        self.QComboBox_galvo_scan_presets = cw.ComboBoxWidget(list_items=[], length=200)
+        self.QPushButton_save_galvo_scan_presets = cw.PushButtonWidget("Save Scan")
+        self.QLineEdit_new_galvo_scan_preset = cw.LineEditWidget()
+        self.QPushButton_save_new_galvo_scan_preset = cw.PushButtonWidget("New Scan")
 
-        galvo_scroll_layout.addWidget(cw.LabelWidget(str('Galvo Scanner')), 0, 0)
-        galvo_scroll_layout.addWidget(cw.LabelWidget(str('Axis - X')), 0, 1)
-        galvo_scroll_layout.addWidget(cw.LabelWidget(str('Axis - Y')), 0, 2)
-        self.QLabel_galvo_origin = cw.LabelWidget(str('Origin / V'))
-        self.QLabel_galvo_range = cw.LabelWidget(str('Scan Range / V'))
-        self.QLabel_galvo_step = cw.LabelWidget(str('Focal Step / V'))
+        for b, _, _ in self._galvo_boxes():  # room for um values (-187.6120)
+            b.setMaximumWidth(b.fontMetrics().horizontalAdvance("-0000.00000") + 28)
+            b.setMinimumWidth(b.fontMetrics().horizontalAdvance("-000.0000") + 28)
+        self.QLabel_galvo_origin = cw.LabelWidget(str('Center / V'))
+        self.QLabel_galvo_range = cw.LabelWidget(str('Size / V'))
+        self.QLabel_galvo_step = cw.LabelWidget(str('Pixel / V'))
         self.QLabel_galvo_offset = cw.LabelWidget(str('Offset / V'))
-        galvo_scroll_layout.addWidget(self.QLabel_galvo_origin, 1, 0)
-        galvo_scroll_layout.addWidget(self.QDoubleSpinBox_galvo_x, 1, 1)
-        galvo_scroll_layout.addWidget(self.QDoubleSpinBox_galvo_y, 1, 2)
-        galvo_scroll_layout.addWidget(self.QLabel_galvo_range, 2, 0)
-        galvo_scroll_layout.addWidget(self.QDoubleSpinBox_galvo_range_x, 2, 1)
-        galvo_scroll_layout.addWidget(self.QDoubleSpinBox_galvo_range_y, 2, 2)
-        galvo_scroll_layout.addWidget(self.QLabel_galvo_step, 3, 0)
-        galvo_scroll_layout.addWidget(self.QDoubleSpinBox_dot_step_x, 3, 1)
-        galvo_scroll_layout.addWidget(self.QDoubleSpinBox_dot_step_y, 3, 2)
-        galvo_scroll_layout.addWidget(self.QLabel_galvo_offset, 4, 0)
-        galvo_scroll_layout.addWidget(self.QDoubleSpinBox_galvo_offset_x, 4, 1)
-        galvo_scroll_layout.addWidget(self.QDoubleSpinBox_galvo_offset_y, 4, 2)
-        galvo_scroll_layout.addWidget(cw.LabelWidget(str('Galvo Ramp / us')), 5, 0)
-        galvo_scroll_layout.addWidget(self.QSpinBox_galvo_ramp_time, 5, 1)
-        galvo_scroll_layout.addWidget(cw.LabelWidget(str('Galvo Return / us')), 6, 0)
-        galvo_scroll_layout.addWidget(self.QSpinBox_galvo_return_time, 6, 1)
-        galvo_scroll_layout.addWidget(cw.LabelWidget(str('Galvo StpResp / us')), 7, 0)
-        galvo_scroll_layout.addWidget(self.QSpinBox_galvo_step_response, 7, 1)
-        galvo_scroll_layout.addWidget(cw.LabelWidget(str('Fast Axis')), 8, 0)
-        galvo_scroll_layout.addWidget(self.QSpinBox_galvo_fast_axis, 8, 1)
-        galvo_scroll_layout.addWidget(self.QComboBox_galvo_scan_presets, 9, 0, 1, 2)
-        galvo_scroll_layout.addWidget(self.QPushButton_save_galvo_scan_presets, 9, 2)
-        galvo_scroll_layout.addWidget(self.QLineEdit_new_galvo_scan_preset, 10, 0, 1, 2)
-        galvo_scroll_layout.addWidget(self.QPushButton_save_new_galvo_scan_preset, 10, 2)
-        galvo_scroll_layout.addWidget(cw.LabelWidget(str('Grid Pitch / um')), 11, 0)
-        galvo_scroll_layout.addWidget(self.QDoubleSpinBox_grid_pitch, 11, 1)
-        galvo_scroll_layout.addWidget(self.QPushButton_scan_calibrate, 11, 2)
-        galvo_scroll_layout.addWidget(cw.LabelWidget(str('Calib Detector')), 12, 0)
-        galvo_scroll_layout.addWidget(self.QComboBox_cal_detector, 12, 1)
-        galvo_scroll_layout.addWidget(self.QCheckBox_use_scan_calibration, 12, 2)
+        self._set_galvo_tooltips()
+
+        g = galvo_scroll_layout
+        row = 0
+        g.addWidget(cw.LabelWidget(str('Scan Field')), row, 0)
+        g.addWidget(cw.LabelWidget(str('X')), row, 1)
+        g.addWidget(cw.LabelWidget(str('Y')), row, 2)
+        for label, bx, by in ((self.QLabel_galvo_origin, self.QDoubleSpinBox_galvo_x, self.QDoubleSpinBox_galvo_y),
+                              (self.QLabel_galvo_range, self.QDoubleSpinBox_galvo_range_x, self.QDoubleSpinBox_galvo_range_y),
+                              (self.QLabel_galvo_step, self.QDoubleSpinBox_dot_step_x, self.QDoubleSpinBox_dot_step_y)):
+            row += 1
+            g.addWidget(label, row, 0)
+            g.addWidget(bx, row, 1)
+            g.addWidget(by, row, 2)
+        row += 1
+        g.addWidget(self.QCheckBox_square_pixels, row, 1)
+        row += 1
+        g.addWidget(self.QLabel_scan_pixels, row, 0, 1, 3)
+        row += 1
+        g.addWidget(cw.LabelWidget(str('Confocal')), row, 0)
+        row += 1
+        g.addWidget(cw.LabelWidget(str('Ramp / us')), row, 0)
+        g.addWidget(self.QSpinBox_galvo_ramp_time, row, 1)
+        row += 1
+        g.addWidget(cw.LabelWidget(str('Flyback / us')), row, 0)
+        g.addWidget(self.QSpinBox_galvo_return_time, row, 1)
+        row += 1
+        g.addWidget(cw.LabelWidget(str('Fast Axis')), row, 0)
+        g.addWidget(self.QSpinBox_galvo_fast_axis, row, 1)
+        row += 1
+        g.addWidget(self.QLabel_confocal_timing, row, 0, 1, 3)
+        row += 1
+        g.addWidget(cw.LabelWidget(str('RESOLFT')), row, 0)
+        row += 1
+        g.addWidget(cw.LabelWidget(str('Pixel Step / us')), row, 0)
+        g.addWidget(self.QSpinBox_galvo_step_response, row, 1)
+        row += 1
+        g.addWidget(cw.LabelWidget(str('Line Return / us')), row, 0)
+        g.addWidget(self.QSpinBox_resolft_return_time, row, 1)
+        row += 1
+        g.addWidget(self.QLabel_galvo_offset, row, 0)
+        g.addWidget(self.QDoubleSpinBox_galvo_offset_x, row, 1)
+        g.addWidget(self.QDoubleSpinBox_galvo_offset_y, row, 2)
+        row += 1
+        g.addWidget(self.QLabel_resolft_timing, row, 0, 1, 3)
+        row += 1
+        g.addWidget(cw.LabelWidget(str('Calibration')), row, 0)
+        row += 1
+        g.addWidget(self.QLabel_calibration_status, row, 0, 1, 3)
+        row += 1
+        g.addWidget(cw.LabelWidget(str('Grid Pitch / um')), row, 0)
+        g.addWidget(self.QDoubleSpinBox_grid_pitch, row, 1)
+        g.addWidget(self.QPushButton_scan_calibrate, row, 2)
+        row += 1
+        g.addWidget(cw.LabelWidget(str('Detector')), row, 0)
+        g.addWidget(self.QComboBox_cal_detector, row, 1)
+        g.addWidget(self.QCheckBox_use_scan_calibration, row, 2)
+        row += 1
+        g.addWidget(self.QComboBox_galvo_scan_presets, row, 0, 1, 2)
+        g.addWidget(self.QPushButton_save_galvo_scan_presets, row, 2)
+        row += 1
+        g.addWidget(self.QLineEdit_new_galvo_scan_preset, row, 0, 1, 2)
+        g.addWidget(self.QPushButton_save_new_galvo_scan_preset, row, 2)
 
         group_layout = QHBoxLayout(group)
-        group_layout.addWidget(piezo_scroll_area)
-        group_layout.addWidget(galvo_scroll_area)
+        group_layout.addWidget(piezo_scroll_area, 1)
+        group_layout.addWidget(galvo_scroll_area, 2)
         group.setLayout(group_layout)
         return group
 
@@ -322,6 +377,22 @@ class ControlPanel(QWidget):
         self.QPushButton_save_new_galvo_scan_preset.clicked.connect(self.create_new_galvo_preset)
         self.QPushButton_scan_calibrate.clicked.connect(self.calibrate_scan)
         self.QCheckBox_use_scan_calibration.toggled.connect(self.Signal_scan_calibration_use.emit)
+        # square pixels: Y pixel follows X
+        self.QCheckBox_square_pixels.toggled.connect(self._square_pixels)
+        self.QDoubleSpinBox_dot_step_x.valueChanged.connect(lambda _: self._square_pixels())
+        # scan readouts follow every value they depend on
+        for box in [b for b, _, _ in self._galvo_boxes()] + [
+                self.QSpinBox_galvo_ramp_time, self.QSpinBox_galvo_return_time, self.QSpinBox_galvo_step_response,
+                self.QSpinBox_resolft_return_time, self.QSpinBox_daq_sample_rate,
+                self.QDoubleSpinBox_ttl_start_on_405, self.QDoubleSpinBox_ttl_stop_on_405,
+                self.QDoubleSpinBox_ttl_start_off_488, self.QDoubleSpinBox_ttl_stop_off_488,
+                self.QDoubleSpinBox_ttl_start_read_488, self.QDoubleSpinBox_ttl_stop_read_488,
+                self.QDoubleSpinBox_ttl_start_apd, self.QDoubleSpinBox_ttl_stop_apd,
+                self.QDoubleSpinBox_ttl_start_pmt, self.QDoubleSpinBox_ttl_stop_pmt]:
+            box.valueChanged.connect(self.update_scan_summary)
+        for rb in (self.QRadioButton_laser_405, self.QRadioButton_laser_488_0, self.QRadioButton_laser_488_1):
+            rb.toggled.connect(self.update_scan_summary)
+        self.QComboBox_pmt_mode.currentIndexChanged.connect(self.update_scan_summary)
         self.QPushButton_stand_z.clicked.connect(self.set_stand_z)
         self.QPushButton_obj_corr.clicked.connect(self.set_obj_corr)
         self.QDoubleSpinBox_stage_z.valueChanged.connect(self.set_piezo_z)
@@ -418,10 +489,111 @@ class ControlPanel(QWidget):
             self._set_volts(b, v)
             b.blockSignals(False)
         unit = "V" if self._galvo_um is None else "um"
-        self.QLabel_galvo_origin.setText(f"Origin / {unit}")
-        self.QLabel_galvo_range.setText(f"Scan Range / {unit}")
-        self.QLabel_galvo_step.setText(f"Focal Step / {unit}")
+        self.QLabel_galvo_origin.setText(f"Center / {unit}")
+        self.QLabel_galvo_range.setText(f"Size / {unit}")
+        self.QLabel_galvo_step.setText(f"Pixel / {unit}")
         self.QLabel_galvo_offset.setText(f"Offset / {unit}")
+        self.update_scan_summary()
+
+    # ------------------------------------------------------------------
+    # Scan field / timing readouts
+    # ------------------------------------------------------------------
+    # timing constants of the scan generator (set by the executor from it)
+    _scan_consts = {"tau_us": 159.2, "run_in_tau": 4.0, "lag_tau": 1.0, "line_settle_tau": 5.0,
+                    "pixel_settle_tau": 0.0, "apd_ch": 3, "pmt_ch": 5}
+
+    def set_scan_constants(self, **consts):
+        self._scan_consts = {**self._scan_consts, **consts}
+        self.update_scan_summary()
+
+    def _set_galvo_tooltips(self):
+        tips = {
+            self.QLabel_galvo_origin: "Centre of the scan field (both scans). With the scan calibration in um, "
+                                      "relative to the calibration's field centre - the image axes use the same.",
+            self.QLabel_galvo_range: "Size of the scan field.",
+            self.QLabel_galvo_step: "Pixel size. Confocal: distance the spot moves per DAQ sample; "
+                                    "RESOLFT: galvo step between pixels.",
+            self.QCheckBox_square_pixels: "Y pixel = X pixel (square pixels with the scan calibration).",
+            self.QSpinBox_galvo_ramp_time: "Confocal: acceleration to scan speed before each line.",
+            self.QSpinBox_galvo_return_time: "Confocal: flyback to the line start (lengthened automatically if the "
+                                             "galvo cannot make it).",
+            self.QSpinBox_galvo_fast_axis: "Confocal fast axis: 0 = X galvo, 1 = Y galvo.",
+            self.QSpinBox_galvo_step_response: "RESOLFT: galvo step to the next pixel after each trigger cycle "
+                                               "(lasers off).",
+            self.QSpinBox_resolft_return_time: "RESOLFT: return to the line start (Y steps to the next line meanwhile).",
+            self.QLabel_galvo_offset: "RESOLFT: X shift growing over the frame (line by line) and Y shift growing "
+                                      "along each line - a manual skew / drift correction. The scan calibration "
+                                      "corrects the axis angle; keep 0 unless correcting drift.",
+            self.QCheckBox_use_scan_calibration: "Scans and galvo positions through the scan calibration "
+                                                 "(um, square, perpendicular); off: raw galvo volts.",
+            self.QPushButton_scan_calibrate: "One confocal frame of a square grid (raw volts, Fast Axis 0) with the "
+                                             "current field, then the fit. Calibrate over the largest field you image.",
+        }
+        for w, t in tips.items():
+            w.setToolTip(t)
+
+    @pyqtSlot()
+    def _square_pixels(self, *_):
+        on = self.QCheckBox_square_pixels.isChecked()
+        self.QDoubleSpinBox_dot_step_y.setEnabled(not on)
+        if on:
+            self._set_volts(self.QDoubleSpinBox_dot_step_y, self._volts(self.QDoubleSpinBox_dot_step_x))
+
+    @pyqtSlot(str)
+    def set_calibration_status(self, text: str):
+        self.QLabel_calibration_status.setText(text)
+
+    @staticmethod
+    def _n_pixels(origin, size, step):
+        if step <= 0 or size <= 0:
+            return 0
+        return int(np.arange(origin - size / 2, origin + size / 2, step).size)
+
+    @staticmethod
+    def _fmt_time(us):
+        if us < 1e3:
+            return f"{us:.1f} us"
+        if us < 1e6:
+            return f"{us / 1e3:.2f} ms"
+        if us < 600e6:
+            return f"{us / 1e6:.2f} s"
+        return f"{us / 60e6:.1f} min"
+
+    @pyqtSlot()
+    def update_scan_summary(self, *_):
+        """Pixels and field of the scan, and the confocal / RESOLFT timing
+        (approximate: from the scan generator's timing rules)."""
+        try:
+            origins, sizes, steps, _, times = self.get_galvo_scan_parameters()
+            nx, ny = (self._n_pixels(o, r, st) for o, r, st in zip(origins, sizes, steps))
+            if self._galvo_um is not None:
+                k = self._galvo_um[0]
+                fx, fy, px, py, unit = nx * steps[0] * k, ny * steps[1] * k, steps[0] * k, steps[1] * k, "um"
+            else:
+                fx, fy, px, py, unit = nx * steps[0], ny * steps[1], steps[0], steps[1], "V"
+            self.QLabel_scan_pixels.setText(f"{nx} x {ny} px, {fx:.4g} x {fy:.4g} {unit}"
+                                            + ("" if abs(px - py) < 1e-9 else f" (pixel {px:.4g} x {py:.4g})"))
+            sr = self.QSpinBox_daq_sample_rate.value() * 1e3
+            c = self._scan_consts
+            tau = c["tau_us"]
+            ramp, fly, step_us, ret = times
+            if sr > 0 and nx and ny:
+                dwell = 1e6 / sr
+                line = ramp + (c["run_in_tau"] + c["lag_tau"]) * tau + nx * dwell + fly
+                self.QLabel_confocal_timing.setText(f"{dwell:.3g} us/px, line {self._fmt_time(line)}, "
+                                                    f"frame {self._fmt_time(ny * line)}")
+                _, ends = self.get_digital_parameters()
+                chs = self.get_lasers() + [c["apd_ch"]] + ([c["pmt_ch"]] if self.pmt_enabled() else [])
+                ttl = max(ends[ch] for ch in chs) * 1e6
+                cycle = c["pixel_settle_tau"] * tau + ttl + step_us
+                line_r = nx * cycle + max(ret - step_us, 0) + c["line_settle_tau"] * tau
+                self.QLabel_resolft_timing.setText(f"{self._fmt_time(cycle)}/px, line {self._fmt_time(line_r)}, "
+                                                   f"frame ~{self._fmt_time(ny * line_r)}")
+            else:
+                self.QLabel_confocal_timing.setText("")
+                self.QLabel_resolft_timing.setText("")
+        except Exception as e:
+            self.QLabel_scan_pixels.setText(f"({e})")
 
     @pyqtSlot(float)
     def set_galvo_x(self, value: float):
@@ -444,9 +616,11 @@ class ControlPanel(QWidget):
         galvo_ranges = [self._volts(self.QDoubleSpinBox_galvo_range_x), self._volts(self.QDoubleSpinBox_galvo_range_y)]
         dot_steps = [self._volts(self.QDoubleSpinBox_dot_step_x), self._volts(self.QDoubleSpinBox_dot_step_y)]
         offsets = [self._volts(self.QDoubleSpinBox_galvo_offset_x), self._volts(self.QDoubleSpinBox_galvo_offset_y)]
+        # (confocal ramp, confocal flyback, RESOLFT pixel step, RESOLFT line return), us
         returns = [self.QSpinBox_galvo_ramp_time.value(),
                    self.QSpinBox_galvo_return_time.value(),
-                   self.QSpinBox_galvo_step_response.value()]
+                   self.QSpinBox_galvo_step_response.value(),
+                   self.QSpinBox_resolft_return_time.value()]
         return galvo_positions, galvo_ranges, dot_steps, offsets, returns
 
     @pyqtSlot()
@@ -625,7 +799,9 @@ class ControlPanel(QWidget):
             "QDoubleSpinBox_galvo_offset_y": self._volts(self.QDoubleSpinBox_galvo_offset_y),
             "QSpinBox_galvo_ramp_time": self.QSpinBox_galvo_ramp_time.value(),
             "QSpinBox_galvo_return_time": self.QSpinBox_galvo_return_time.value(),
-            "QSpinBox_galvo_step_response": self.QSpinBox_galvo_step_response.value()
+            "QSpinBox_galvo_step_response": self.QSpinBox_galvo_step_response.value(),
+            "QSpinBox_resolft_return_time": self.QSpinBox_resolft_return_time.value(),
+            "QCheckBox_square_pixels": self.QCheckBox_square_pixels.isChecked()
         }
         with open(self.config["Galvo Scan Presets"], 'w') as f:
             json.dump(self.galvo_scan_presets, f, indent=4)
@@ -642,6 +818,15 @@ class ControlPanel(QWidget):
         self.QSpinBox_galvo_ramp_time.setValue(values.get("QSpinBox_galvo_ramp_time", 0))
         self.QSpinBox_galvo_return_time.setValue(values.get("QSpinBox_galvo_return_time", 0))
         self.QSpinBox_galvo_step_response.setValue(values.get("QSpinBox_galvo_step_response", 0))
+        # presets from before the split: the RESOLFT line return was the flyback
+        self.QSpinBox_resolft_return_time.setValue(
+            values.get("QSpinBox_resolft_return_time", values.get("QSpinBox_galvo_return_time", 0)))
+        # a preset with different X / Y pixels unlocks them
+        square = values.get("QCheckBox_square_pixels",
+                            abs(values.get("QDoubleSpinBox_dot_step_x", 0) - values.get("QDoubleSpinBox_dot_step_y", 0)) < 1e-12)
+        self.QCheckBox_square_pixels.setChecked(bool(square))
+        self._square_pixels()
+        self.update_scan_summary()
 
     @pyqtSlot()
     def create_new_galvo_preset(self):
@@ -656,7 +841,9 @@ class ControlPanel(QWidget):
                 "QDoubleSpinBox_galvo_offset_y": self._volts(self.QDoubleSpinBox_galvo_offset_y),
                 "QSpinBox_galvo_ramp_time": self.QSpinBox_galvo_ramp_time.value(),
                 "QSpinBox_galvo_return_time": self.QSpinBox_galvo_return_time.value(),
-                "QSpinBox_galvo_step_response": self.QSpinBox_galvo_step_response.value()
+                "QSpinBox_galvo_step_response": self.QSpinBox_galvo_step_response.value(),
+                "QSpinBox_resolft_return_time": self.QSpinBox_resolft_return_time.value(),
+                "QCheckBox_square_pixels": self.QCheckBox_square_pixels.isChecked()
             }
             with open(self.config["Galvo Scan Presets"], 'w') as f:
                 json.dump(self.galvo_scan_presets, f, indent=4)

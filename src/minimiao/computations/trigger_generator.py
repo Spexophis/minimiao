@@ -131,6 +131,7 @@ class TriggerSequence:
         self.galvo_step_response_samples = round(self.galvo_step_response * 1e-6 * self.sample_rate)
         self.galvo_return_time = 300  # ~500 us
         self.galvo_return_samples = round(self.galvo_return_time * 1e-6 * self.sample_rate)
+        self.point_flyback_time = self.galvo_return_time  # confocal line flyback, us
         self.galvo_origins = [0.0, -0.1]  # V
         self.galvo_ranges = [0.1, 0.2]  # V
         self.galvo_offsets = [-0.0, 0.0]  # V
@@ -173,7 +174,8 @@ class TriggerSequence:
         original_values = {"galvo_origins": self.galvo_origins, "galvo_ranges": self.galvo_ranges,
                            "galvo_starts": self.galvo_starts, "galvo_stops": self.galvo_stops,
                            "galvo_offset": self.galvo_offsets, "dot_steps": self.dot_steps, "dot_pos": self.dot_pos,
-                           "galvo_return_time": self.galvo_return_time, "galvo_step_response": self.galvo_step_response}
+                           "galvo_return_time": self.galvo_return_time, "galvo_step_response": self.galvo_step_response,
+                           "point_flyback_time": self.point_flyback_time, "galvo_ramp_time": self.galvo_ramp_time}
         try:
             if origins is not None:
                 self.galvo_origins = origins
@@ -184,7 +186,11 @@ class TriggerSequence:
             if offsets is not None:
                 self.galvo_offsets = offsets
             if returns is not None:
-                self.galvo_ramp_time, self.galvo_return_time, self.galvo_step_response = returns
+                # (confocal ramp, confocal flyback, RESOLFT pixel step[, RESOLFT line return]) in us;
+                # without the 4th value the RESOLFT line return is the flyback (older settings)
+                returns = list(returns)
+                self.galvo_ramp_time, self.point_flyback_time, self.galvo_step_response = returns[:3]
+                self.galvo_return_time = returns[3] if len(returns) > 3 else returns[1]
             self.galvo_starts = [o_ - r_ / 2 for (o_, r_) in zip(self.galvo_origins, self.galvo_ranges)]
             self.galvo_stops = [o_ + r_ / 2 for (o_, r_) in zip(self.galvo_origins, self.galvo_ranges)]
             self.dot_pos = [np.arange(dot_start, galvo_stop, dot_step) for (dot_start, galvo_stop, dot_step) in
@@ -195,7 +201,8 @@ class TriggerSequence:
             self.galvo_return_samples = round(self.galvo_return_time * 1e-6 * self.sample_rate)
             self.galvo.set_params(sample_rate_hz=self.sample_rate,
                                   start_s=self.galvo_starts, pixel_s=self.dot_steps, pixels_lines=self.galvo_scan_pos,
-                                  t_ramp_us=self.galvo_ramp_time, t_flyback_us=self.galvo_return_time, t_settle_us=self.galvo_step_response)
+                                  t_ramp_us=self.galvo_ramp_time, t_flyback_us=self.point_flyback_time,
+                                  t_settle_us=self.galvo_step_response)
         except ValueError:
             for attr, value in original_values.items():
                 setattr(self, attr, value)
