@@ -3,6 +3,7 @@
 # Licensed under the MIT License.
 
 
+import json
 import os
 import time
 
@@ -12,6 +13,7 @@ import tifffile as tf
 from PyQt6.QtCore import QObject, QThread, pyqtSlot, pyqtSignal, QTimer
 
 from . import run_threads, logger
+from .computations import scan_calibration
 from .utilities import image_processor as ipr
 
 
@@ -50,6 +52,7 @@ class CommandExecutor(QObject):
     def _set_signal_executions(self):
         # Galvo
         self.ctrl_panel.Signal_galvo_set.connect(self.set_galvo)
+        self.ctrl_panel.Signal_scan_calibrate.connect(self.calibrate_scan)
         # Stand
         self.ctrl_panel.Signal_stand_z_move.connect(self.set_stand_z_position)
         self.ctrl_panel.Signal_obj_corr_move.connect(self.set_obj_corr_position)
@@ -99,6 +102,97 @@ class CommandExecutor(QObject):
         except Exception as e:
             self.logg.error(f"Initial setup Error: {e}")
         self._show_pmt_status()  # PMT panel: state read from the PMT (off at start)
+        self._load_scan_calibration()
+
+    # ------------------------------------------------------------------
+    # Galvo scan calibration (um per volt, scan curves) from a grid image
+    # ------------------------------------------------------------------
+    SCAN_CALIBRATION_KEY = "Scan Calibration"  # config: path of the calibration file
+
+    def _load_scan_calibration(self):
+        """Load the scan calibration named in the config (if any)."""
+        self.scan_cal = None
+        path = self.config.get(self.SCAN_CALIBRATION_KEY)
+        if not path:
+            self.logg.info("No galvo scan calibration in the config (Galvo panel: Calibrate Scan)")
+            return
+        try:
+            self.scan_cal = scan_calibration.ScanCalibration.load(path)
+            sx, sy = self.scan_cal.um_per_volt
+            self.logg.info(f"Scan calibration {path} ({self.scan_cal.info.get('date', '?')}): "
+                           f"X {sx:.4f} um/V, Y {sy:.4f} um/V")
+        except Exception as e:
+            self.logg.error(f"Scan calibration {path} not loaded: {e}")
+
+    def _calibration_image(self):
+        """The live image to calibrate from: of the APD / PMT images, the one
+        with the most contrast."""
+        best, best_name, best_c = None, None, 0.0
+        for img, name in zip(self.rec.live_rec, ("APD", "PMT")):
+            img = np.asarray(img, dtype=float)
+            if img.size == 0 or not np.any(img):
+                continue
+            lo, hi = np.percentile(img, (5, 95))
+            c = (hi - lo) / (abs(hi) + abs(lo) + 1e-12)
+            if c > best_c:
+                best, best_name, best_c = img.copy(), name, c
+        return best, best_name
+
+    @pyqtSlot(float)
+    def calibrate_scan(self, pitch_um: float):
+        """Fit the galvo scan calibration to the current point-scan image of a
+        square grid of ``pitch_um`` and make it the calibration in use. Works on
+        the live image too (the grid does not move; let one frame complete)."""
+        x_axis, y_axis, x_name, x_unit, y_name, y_unit = self.trg.display_axes
+        if x_axis is None or y_axis is None or x_unit != "V" or y_unit != "V":
+            self.logg.error("Calibrate Scan: needs an XY galvo scan image (Point Scan / RESOLFT), "
+                            f"the last scan has {x_name} ({x_unit}) x {y_name} ({y_unit}) axes")
+            return
+        img, det = self._calibration_image()
+        if img is None:
+            self.logg.error("Calibrate Scan: no image; run a Point Scan of the grid first")
+            return
+        try:
+            cal = scan_calibration.calibrate_grid(img, x_axis, y_axis, pitch_um=pitch_um)
+        except Exception as e:
+            self.logg.error(f"Calibrate Scan: {e}")
+            return
+        cal.info.update({"detector": det, "scan": self.ctrl_panel.get_galvo_scan_set()})
+        prefix = os.path.join(self.path, time.strftime("%H%M%S") + "_scan_calibration")
+        try:
+            cal.save(prefix + ".json")
+            tf.imwrite(prefix + "_grid.tif", data=img.astype(np.float32), photometric="minisblack")
+            np.savez(prefix + "_grid_axes.npz", x=np.asarray(x_axis), y=np.asarray(y_axis))
+        except Exception as e:
+            self.logg.error(f"Calibrate Scan: cannot write {prefix}: {e}")
+            return
+        try:
+            scan_calibration.plot_calibration(cal, img, x_axis, y_axis, prefix + ".png")
+        except Exception as e:
+            self.logg.error(f"Calibrate Scan: plot not written: {e}")
+        for line in cal.summary().splitlines():
+            self.logg.info(line)
+        self.logg.info(f"Scan calibration ({det} image) written to {prefix}.json / .png")
+        self.scan_cal = cal
+        self.config[self.SCAN_CALIBRATION_KEY] = prefix + ".json"
+        if self.cfd:
+            try:
+                with open(self.cfd, "w") as f:
+                    json.dump(self.config, f, indent=4)
+                self.logg.info(f"Scan calibration set in the config {self.cfd}")
+            except Exception as e:
+                self.logg.error(f"Calibrate Scan: config {self.cfd} not updated: {e}")
+
+    def _calibrated_axes(self, x_axis, y_axis, x_unit, y_unit):
+        """um positions of the image columns / rows from the scan calibration
+        (scan curves through the field centre), for XY galvo images."""
+        cal = getattr(self, "scan_cal", None)
+        if cal is None or x_unit != "V" or y_unit != "V" or x_axis is None or y_axis is None:
+            return {}
+        x_axis, y_axis = np.asarray(x_axis, dtype=float), np.asarray(y_axis, dtype=float)
+        sx, sy = cal.um_per_volt
+        return {"x_um": cal.scan_curve(0, x_axis), "y_um": cal.scan_curve(1, y_axis),
+                "um_per_volt": np.array([sx, sy]), "scan_calibration": json.dumps(cal.to_dict())}
 
     def reset_galvo_positions(self):
         g_x, g_y = self.ctrl_panel.get_galvo_positions()
@@ -684,7 +778,8 @@ class CommandExecutor(QObject):
                 np.save(str(fd + r"_" + scan + r"_position_records.npy"), self.devs.daq.analog_data)
             x_axis, y_axis, x_name, x_unit, y_name, y_unit = self.trg.display_axes
             np.savez(str(fd + r"_" + scan + r"_axes.npz"), x=np.asarray(x_axis), y=np.asarray(y_axis),
-                     x_name=f"{x_name} ({x_unit})", y_name=f"{y_name} ({y_unit})")  # image columns / rows
+                     x_name=f"{x_name} ({x_unit})", y_name=f"{y_name} ({y_unit})",  # image columns / rows
+                     **self._calibrated_axes(x_axis, y_axis, x_unit, y_unit))
             z_check = (getattr(self, "_scan_extra", None) or {}).pop("z_check", None)
             if z_check:
                 np.savez(str(fd + r"_" + scan + r"_z_check.npz"), **z_check)
