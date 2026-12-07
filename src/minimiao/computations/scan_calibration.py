@@ -145,12 +145,17 @@ class ScanCalibration:
     def summary(self):
         i = self.info
         sx, sy = self.um_per_volt
+        linear = int(i.get("degree", 3)) <= 1
+        nl_x = ("nonlinearity not measured" if linear else
+                f"nonlinearity {i.get('nonlinearity_x_um', float('nan')):.3f} um "
+                f"({i.get('nonlinearity_x_pct', float('nan')):.2f} % of {i.get('span_x_um', float('nan')):.1f} um)")
+        nl_y = ("nonlinearity not measured" if linear else
+                f"nonlinearity {i.get('nonlinearity_y_um', float('nan')):.3f} um "
+                f"({i.get('nonlinearity_y_pct', float('nan')):.2f} % of {i.get('span_y_um', float('nan')):.1f} um)")
         lines = [f"Scan calibration ({self.pitch_um:g} um grid, "
                  f"{i.get('n_lines_x', '?')} x {i.get('n_lines_y', '?')} lines, {i.get('n_points', '?')} points)",
-                 f"  X: {sx:.4f} um/V, nonlinearity {i.get('nonlinearity_x_um', float('nan')):.3f} um "
-                 f"({i.get('nonlinearity_x_pct', float('nan')):.2f} % of {i.get('span_x_um', float('nan')):.1f} um)",
-                 f"  Y: {sy:.4f} um/V, nonlinearity {i.get('nonlinearity_y_um', float('nan')):.3f} um "
-                 f"({i.get('nonlinearity_y_pct', float('nan')):.2f} % of {i.get('span_y_um', float('nan')):.1f} um)",
+                 f"  X: {sx:.4f} um/V, {nl_x}",
+                 f"  Y: {sy:.4f} um/V, {nl_y}",
                  f"  Y/X scale {sy / sx:.4f}, axis angle {90 + i.get('skew_deg', float('nan')):.3f} deg, "
                  f"grid rotation {i.get('rotation_deg', float('nan')):.3f} deg",
                  f"  fit residual rms {i.get('residual_rms_um', float('nan')):.3f} um "
@@ -190,6 +195,8 @@ class ScanCorrector:
         _, by = cal.to_um(x0 + (x1 - x0) * t, np.full_like(t, min(y0, y1)))
         _, ty = cal.to_um(x0 + (x1 - x0) * t, np.full_like(t, max(y0, y1)))
         self.um_box = (float(np.max(lx)), float(np.min(rx)), float(np.max(by)), float(np.min(ty)))
+        # a first-order calibration is linear: it holds beyond the calibrated field too
+        self.linear = int(cal.info.get("degree", 3)) <= 1
         # nominal-volt box of the table
         self.lo = self.center + np.array([self.um_box[0], self.um_box[2]]) / self.scale_um_per_v
         self.hi = self.center + np.array([self.um_box[1], self.um_box[3]]) / self.scale_um_per_v
@@ -208,6 +215,8 @@ class ScanCorrector:
     def outside(self, vx, vy):
         """True where nominal volts are outside the calibrated field."""
         vx, vy = np.asarray(vx, dtype=float), np.asarray(vy, dtype=float)
+        if self.linear:
+            return np.zeros(np.broadcast(vx, vy).shape, dtype=bool)
         return (vx < self.lo[0]) | (vx > self.hi[0]) | (vy < self.lo[1]) | (vy > self.hi[1])
 
     def command(self, vx, vy):
@@ -226,9 +235,10 @@ class ScanCorrector:
 
     def describe(self):
         sx, sy = self.cal.um_per_volt
+        field = ("linear calibration (scale and axis angle), valid over the whole scan" if self.linear else
+                 f"calibrated field X {self.lo[0]:.3f} .. {self.hi[0]:.3f} V, Y {self.lo[1]:.3f} .. {self.hi[1]:.3f} V")
         return (f"1 V = {self.scale_um_per_v:.4f} um on both axes (calibration X {sx:.4f}, Y {sy:.4f} um/V, "
-                f"axis angle {90 + self.cal.info.get('skew_deg', 0.0):.3f} deg corrected); calibrated field "
-                f"X {self.lo[0]:.3f} .. {self.hi[0]:.3f} V, Y {self.lo[1]:.3f} .. {self.hi[1]:.3f} V")
+                f"axis angle {90 + self.cal.info.get('skew_deg', 0.0):.3f} deg corrected); {field}")
 
 
 # ---------------------------------------------------------------------------
@@ -236,12 +246,13 @@ class ScanCorrector:
 # ---------------------------------------------------------------------------
 def _period_px(img, axis):
     """Grid period (pixels) along ``axis`` from the mean power spectrum of the
-    image lines along that axis (periods from 4 px to a third of the image)."""
+    image lines along that axis (periods from 4 px to half the image). A first
+    estimate: the detected lines refine it."""
     a = np.moveaxis(img, axis, -1)
     a = a - a.mean(axis=-1, keepdims=True)
     n = a.shape[-1]
     spec = (np.abs(np.fft.rfft(a * np.hanning(n), axis=-1)) ** 2).mean(axis=tuple(range(a.ndim - 1)))
-    k_lo, k_hi = 3, max(min(n // 4, spec.size - 1), 4)
+    k_lo, k_hi = 2, max(min(n // 4, spec.size - 1), 3)
     if k_hi <= k_lo + 1:
         raise GridCalibrationError(f"Image too small along {'X' if axis == 1 else 'Y'} ({n} px)")
     k = k_lo + int(np.argmax(spec[k_lo:k_hi]))
@@ -374,6 +385,18 @@ def detect_grid_lines(image, bright=None, band=3, min_points=5):
         prof = uniform_filter1d(a, size=band, axis=0)
         prom = 0.25 * (np.percentile(prof, 95) - np.percentile(prof, 5))
         found = [(r, *_line_centres(prof[r], period, prom)) for r in range(0, a.shape[0], max(band // 2, 1))]
+        # period from the spacing of neighbouring lines (the spectrum only
+        # resolves it roughly when few periods fit in the image)
+        gaps = np.concatenate([np.diff(c) for _, c, _ in found if c.size > 1] or [np.zeros(0)])
+        gaps = gaps[(gaps > 0.6 * period) & (gaps < 2.6 * period)] if gaps.size else gaps
+        if gaps.size:
+            g = np.median(gaps)
+            # a spectral harmonic (half the period) shows as gaps of ~2 periods
+            if abs(g / period - round(g / period)) < 0.25 and abs(g / period - 1) > 0.15:
+                period = g  # line windows sized for the right period
+                found = [(r, *_line_centres(prof[r], period, prom)) for r in range(0, a.shape[0], max(band // 2, 1))]
+            elif abs(g / period - round(g / period)) < 0.25:
+                period = g
         widths = np.concatenate([w for _, _, w in found]) if found else np.zeros(0)
         if widths.size:
             # a line cut by a region without signal (e.g. the scan turn-around) is
@@ -382,11 +405,11 @@ def detect_grid_lines(image, bright=None, band=3, min_points=5):
             found = [(r, c[w >= w_min]) for r, c, w in found]
         else:
             found = []
-        return _track_lines(found, period)
+        return (*_track_lines(found, period), period)
 
-    r, c, n = lines(img, px)
+    r, c, n, px = lines(img, px)
     vert = np.stack((r, c, n), axis=1) if r.size else np.zeros((0, 3))
-    cc, rr, m = lines(img.T, py)
+    cc, rr, m, py = lines(img.T, py)
     horz = np.stack((rr, cc, m), axis=1) if cc.size else np.zeros((0, 3))
 
     # drop lines seen in only a few rows / columns (edges, dirt)
@@ -432,8 +455,8 @@ def calibrate_grid(image, x_volts, y_volts, pitch_um=10.0, degree=3, bright=None
                                    f"({y_volts.size} rows, {x_volts.size} columns)")
     vert, horz, det = detect_grid_lines(img, bright=bright, band=band)
     n_vx, n_hy = np.unique(vert[:, 2]).size if vert.size else 0, np.unique(horz[:, 2]).size if horz.size else 0
-    if n_vx < 3 or n_hy < 3:
-        raise GridCalibrationError(f"Found {n_vx} vertical and {n_hy} horizontal grid lines; need at least 3 "
+    if n_vx < 2 or n_hy < 2:
+        raise GridCalibrationError(f"Found {n_vx} vertical and {n_hy} horizontal grid lines; need at least 2 "
                                    f"each (grid period {det['period_x_px']:.1f} x {det['period_y_px']:.1f} px). "
                                    f"Scan a larger field or use a finer step so that several grid squares "
                                    f"are in the image.")
@@ -507,9 +530,9 @@ def calibrate_grid(image, x_volts, y_volts, pitch_um=10.0, degree=3, bright=None
             f"{cal.info['residual_rms_um']:.2f} um, {cal.info['n_outliers']} of {n_all} points rejected): "
             f"the image shows no clear grid. Check the detector, focus and laser power.")
     if min(n_vx, n_hy) < MIN_LINES_NONLINEARITY:
-        cal.info["warning"] = (f"Only {n_vx} x {n_hy} grid lines: the scale is measured, but the scan "
-                               f"nonlinearity needs at least {MIN_LINES_NONLINEARITY} lines per axis "
-                               f"(a larger scan range).")
+        cal.info["warning"] = (f"{n_vx} x {n_hy} grid lines: scale and axis angle calibrated; the scan "
+                               f"nonlinearity is measured from {MIN_LINES_NONLINEARITY} lines per axis "
+                               f"(a larger scan range), if needed.")
     cal._points = {"vert": vert, "horz": horz, "grid_u": cu, "grid_v": cv}
     return cal
 
@@ -552,11 +575,16 @@ def plot_calibration(cal, image, x_volts, y_volts, path):
     ax1.set_ylabel("position (um)")
     ax1.set_title("scan curves through the field centre", fontsize=9)
     ax1.legend(fontsize=8)
+    if int(cal.info.get("degree", 3)) <= 1:
+        ax2.cla()
+        ax2.text(0.5, 0.5, "linear fit (few grid lines):\nnonlinearity not measured", ha="center", va="center",
+                 transform=ax2.transAxes, fontsize=9)
     ax2.axhline(0, color="gray", lw=0.5)
     ax2.set_xlabel("command (V)")
     ax2.set_ylabel("deviation from straight line (um)")
     ax2.set_title("scan nonlinearity", fontsize=9)
-    ax2.legend(fontsize=8)
+    if ax2.get_legend_handles_labels()[0]:
+        ax2.legend(fontsize=8)
     fig.suptitle(cal.summary().splitlines()[0], fontsize=9)
     fig.tight_layout()
     fig.savefig(path)
