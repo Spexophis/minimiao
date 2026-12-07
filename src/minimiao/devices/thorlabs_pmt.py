@@ -119,7 +119,8 @@ class ThorlabsPMT2100:
                     os.add_dll_directory(os.path.abspath(folder))  # its own dependencies
                 lib = ctypes.CDLL(name)  # WINAPIV = cdecl
                 if all(hasattr(lib, f) for f in ("FindDevices", "SelectDevice", "SetParam", "GetParam")):
-                    self.logg.info(f"PMT2100 SDK: {name}")
+                    self.dll_path = self._module_path(lib) or os.path.abspath(name)
+                    self.logg.info(f"PMT2100 SDK: {self.dll_path}")
                     return lib
                 errors.append(f"{name}: not the PMT2100 SDK")
             except OSError as e:
@@ -127,6 +128,17 @@ class ThorlabsPMT2100:
         raise PMT2100Error("PMT2100 SDK DLL not found (" + "; ".join(errors[-4:]) + "). "
                            "Install the PMT2100 software with the SDK component, or set config "
                            "'PMT2100' / 'DLL' to the SDK DLL path.")
+
+    @staticmethod
+    def _module_path(lib):
+        """Full path of a loaded DLL (Windows), or None."""
+        try:
+            buf = ctypes.create_unicode_buffer(1024)
+            if ctypes.windll.kernel32.GetModuleFileNameW(ctypes.c_void_p(lib._handle), buf, len(buf)):
+                return buf.value
+        except Exception:
+            pass
+        return None
 
     @staticmethod
     def _installed_dlls():
@@ -184,14 +196,60 @@ class ThorlabsPMT2100:
             raise PMT2100Error(f"PMT2100 {what} failed: {self._last_error() or 'no error message'}")
 
     # ------------------------------------------------------------------ session
+    def _search_dirs(self):
+        """Working folders to search the PMT from: the current one, the SDK DLL's folder and
+        the Thorlabs folders above it / the install folders (the SDK reads its PMT settings
+        file - serial numbers - relative to the working folder)."""
+        dirs = [os.getcwd()]
+        dll_path = getattr(self, "dll_path", None)
+        if dll_path:
+            d = os.path.dirname(os.path.abspath(dll_path))
+            for _ in range(3):
+                dirs.append(d)
+                parent = os.path.dirname(d)
+                if parent == d or os.path.basename(parent).lower() in ("program files", "program files (x86)"):
+                    break
+                d = parent
+        dirs += [d for d in DEFAULT_INSTALL_DIRS if os.path.isdir(d)]
+        out = []
+        for d in dirs:
+            if d and os.path.isdir(d) and os.path.normcase(os.path.abspath(d)) not in [os.path.normcase(o) for o in out]:
+                out.append(os.path.abspath(d))
+        return out
+
+    @staticmethod
+    def _settings_files(folder):
+        import glob
+        return sorted(os.path.basename(f) for f in glob.glob(os.path.join(folder, "*.xml"))
+                      + glob.glob(os.path.join(folder, "*ettings*")))
+
     def _connect(self, device):
         n = ctypes.c_long(0)
-        self._check(self._dll.FindDevices(ctypes.byref(n)), "FindDevices")
-        if n.value < 1:
-            raise PMT2100Error("No PMT2100 device found")
-        if not 0 <= device < n.value:
-            raise PMT2100Error(f"PMT2100 device index {device} not available ({n.value} found)")
-        self._check(self._dll.SelectDevice(device), "SelectDevice")
+        cwd = os.getcwd()
+        tried = []
+        try:
+            for folder in self._search_dirs():
+                os.chdir(folder)
+                ok = self._dll.FindDevices(ctypes.byref(n))
+                tried.append(f"{folder} (settings files: {', '.join(self._settings_files(folder)) or 'none'})"
+                             f" -> {'%d found' % n.value if ok else 'failed'}")
+                if ok and n.value >= 1:
+                    if not 0 <= device < n.value:
+                        raise PMT2100Error(f"PMT2100 device index {device} not available ({n.value} found)")
+                    self._check(self._dll.SelectDevice(device), "SelectDevice")
+                    if folder != cwd:
+                        self.logg.info(f"PMT2100 found from {folder}")
+                    break
+            else:
+                msg = self._last_error()
+                raise PMT2100Error(
+                    "PMT2100 FindDevices found no PMT" + (f" ({msg})" if msg else "") + ". Tried: "
+                    + "; ".join(tried) + ". Check: the PMT is on USB and shows under 'USB Test and "
+                    "Measurement Devices'; the PMT2100 Control program is closed; its Connection Settings "
+                    "hold the PMT serial number ('Update Settings SN'; six-character SN prefixed with 00); "
+                    "with NI software installed, the Keysight VISA settings (user guide 6.2.1).")
+        finally:
+            os.chdir(cwd)
         self._open = True
         mask = self.connected_mask()
         if mask is not None and not mask & DEVICE_BITS[self.channel]:
