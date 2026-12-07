@@ -8,6 +8,7 @@ from . import alpao_dm
 from . import cobolt_laser
 from . import ni_daq
 from . import galvo_mirror
+from . import thorlabs_pmt
 
 
 class DeviceManager:
@@ -36,6 +37,11 @@ class DeviceManager:
             self.gvs = galvo_mirror.GalvoWaveform(logg=self.logg)
         except Exception as e:
             self.logg.error(f"{e}")
+        self.pmt = None  # Thorlabs PMT1001 (PMT2100 SDK); optional
+        try:
+            self.pmt = thorlabs_pmt.ThorlabsPMT2100(logg=self.logg, config=self.config)
+        except Exception as e:
+            self.logg.error(f"PMT: {e}")
         self.logg.info("Finish initiating devices")
 
     def close(self):
@@ -49,5 +55,10 @@ class DeviceManager:
             self.logg.error(f"{e}")
         try:
             self.dfm.close()
+        except Exception as e:
+            self.logg.error(f"{e}")
+        try:
+            if self.pmt is not None:
+                self.pmt.close()  # gain 0, high voltage off
         except Exception as e:
             self.logg.error(f"{e}")
