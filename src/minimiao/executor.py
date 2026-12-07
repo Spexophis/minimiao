@@ -622,7 +622,7 @@ class CommandExecutor(QObject):
         if resolft:
             # each pixel is one trigger cycle, each line ends with the galvo flyback padding
             nx, ny = self.trg.galvo_scan_pos[0], self.trg.galvo_scan_pos[1]
-            line_pad = max(self.trg.galvo_return_samples - self.trg.galvo_step_response_samples, 0)
+            line_pad = self.trg.resolft_line_pad  # flyback + line-start hold after each line's last pixel
             n_total = dtr.shape[-1]
             cycle = (n_total // ny - line_pad) // nx
             if ny * (nx * cycle + line_pad) == n_total:

@@ -23,6 +23,20 @@ class TriggerSequence:
     # constants before the first pixel and read each pixel one time constant late.
     point_scan_lag_compensation = True
     point_scan_run_in_tau = 4.0
+    # RESOLFT scan: hold the mirror on the first pixel of each line for this many
+    # galvo time constants after the flyback (the y step moves into the flyback),
+    # and optionally wait at the start of every pixel cycle (lasers off) after the
+    # galvo step. resolft_line_pad: samples after the last pixel of each line.
+    resolft_line_settle_tau = 5.0
+    resolft_pixel_settle_tau = 0.0
+    resolft_line_pad = 0
+
+    def _galvo_tau_samples(self, n_tau):
+        """``n_tau`` galvo time constants (closed-loop bandwidth model) in samples."""
+        if n_tau <= 0:
+            return 0
+        tau_s = 1.0 / (2 * np.pi * float(self.galvo.gs.closed_loop_bandwidth_Hz))
+        return int(np.ceil(n_tau * tau_s * self.sample_rate))
 
     def _point_scan_lag_samples(self):
         """(run-in, lag) samples for build_scan; (0, 0) without compensation."""
@@ -169,7 +183,13 @@ class TriggerSequence:
         return digital_triggers, digital_channels, detector_gates, dwell_samples
 
     def generate_digital_triggers_for_galvo_scan(self, lasers):
+        """One galvo-stepped pixel cycle: [pixel settle (lasers off)] + TTL cycle +
+        galvo step to the next pixel (lasers off)."""
         digital_triggers, chs, gates, dws = self.generate_digital_triggers(lasers)
+        settle = self._galvo_tau_samples(self.resolft_pixel_settle_tau)
+        if settle:
+            digital_triggers = np.pad(digital_triggers, ((0, 0), (settle, 0)))
+            gates = np.pad(gates, ((0, 0), (settle, 0)))
         cycle_samples = digital_triggers.shape[1] + self.galvo_step_response_samples
         compensate_sequence = np.zeros((digital_triggers.shape[0], self.galvo_step_response_samples))
         digital_triggers = np.concatenate((digital_triggers, compensate_sequence), axis=1)
@@ -196,12 +216,16 @@ class TriggerSequence:
         step_up[-self.galvo_step_response_samples:] = step_curve
         n, pch = 0, 0
         galvo_sequences[n] = np.repeat(self.dot_pos[pch], digital_triggers.shape[1]) + np.tile(step_up, self.galvo_scan_pos[0])
-        offset_samples = max(self.galvo_return_samples - self.galvo_step_response_samples, 0)
+        # line end: x flyback (return), then hold on the first pixel for line_settle samples
+        line_settle = self._galvo_tau_samples(self.resolft_line_settle_tau)
+        offset_samples = max(self.galvo_return_samples - self.galvo_step_response_samples, 0) + line_settle
+        self.resolft_line_pad = offset_samples
         galvo_sequences[n] = np.pad(galvo_sequences[n], (0, offset_samples), mode="constant",
                                     constant_values=galvo_sequences[n][0])
         return_t = np.arange(self.galvo_return_samples) * 1e6 / self.sample_rate
         return_curve, _, _ = self.galvo.get_trajectory(return_t, p0=self.dot_pos[pch][-1], v0=0, p1=self.dot_pos[pch][0], v1=0)
-        galvo_sequences[n][-self.galvo_return_samples:] = return_curve
+        r_end = galvo_sequences[n].size - line_settle
+        galvo_sequences[n][r_end - self.galvo_return_samples:r_end] = return_curve
         digital_triggers = np.tile(digital_triggers, self.galvo_scan_pos[pch])
         gates = np.tile(gates, self.galvo_scan_pos[pch])
         digital_triggers = np.pad(digital_triggers, ((0, 0), (0, offset_samples)), mode="constant", constant_values=0)
@@ -210,7 +234,10 @@ class TriggerSequence:
         galvo_sequences[n] = np.repeat(self.dot_pos[pch], digital_triggers.shape[1])
         step_curve, _, _ = self.galvo.get_trajectory(step_t, p0=0, v0=0, p1=self.dot_steps[1], v1=0)
         step_up = np.zeros(digital_triggers.shape[1])
-        step_up[-self.galvo_step_response_samples:] = step_curve
+        # y step to the next line during the x flyback, before the line-start hold
+        y_end = step_up.size - line_settle
+        step_up[y_end - self.galvo_step_response_samples:y_end] = step_curve
+        step_up[y_end:] = self.dot_steps[1]
         galvo_offset_y = np.linspace(0, self.galvo_offsets[1], digital_triggers.shape[1])
         galvo_offset_y = np.tile(galvo_offset_y, self.galvo_scan_pos[1])
         galvo_sequences[n] += galvo_offset_y + np.tile(step_up, self.galvo_scan_pos[1])
