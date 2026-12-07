@@ -124,45 +124,78 @@ class CommandExecutor(QObject):
         except Exception as e:
             self.logg.error(f"Scan calibration {path} not loaded: {e}")
 
-    def _calibration_image(self):
-        """The live image to calibrate from: of the APD / PMT images, the one
-        with the most contrast."""
-        best, best_name, best_c = None, None, 0.0
-        for img, name in zip(self.rec.live_rec, ("APD", "PMT")):
-            img = np.asarray(img, dtype=float)
-            if img.size == 0 or not np.any(img):
-                continue
-            lo, hi = np.percentile(img, (5, 95))
-            c = (hi - lo) / (abs(hi) + abs(lo) + 1e-12)
-            if c > best_c:
-                best, best_name, best_c = img.copy(), name, c
-        return best, best_name
+    CAL_DETECTOR_SLOT = {"APD": 0, "PMT": 1}  # image slots of ImgRecon
 
-    @pyqtSlot(float)
-    def calibrate_scan(self, pitch_um: float):
-        """Fit the galvo scan calibration to the current point-scan image of a
-        square grid of ``pitch_um`` and make it the calibration in use. Works on
-        the live image too (the grid does not move; let one frame complete)."""
+    @pyqtSlot(float, str)
+    def calibrate_scan(self, pitch_um: float, detector: str):
+        """Calibrate Scan: acquire one Point Scan frame of the grid with the
+        current galvo settings and lasers, then fit the calibration to the
+        image of ``detector`` ("PMT" or "APD")."""
+        if self.devs.daq.busy():
+            self.logg.error("Calibrate Scan: stop the live view first")
+            return
+        if detector not in self.CAL_DETECTOR_SLOT:
+            self.logg.error(f"Calibrate Scan: unknown detector {detector}")
+            return
+        if detector == "PMT" and self.ctrl_panel.get_pmt_mode() == "None":
+            self.logg.error("Calibrate Scan: the PMT is not used (Detectors: PMT is None); "
+                            "choose Analog / Digital PMT or calibrate with the APD")
+            return
+        self._cal_pitch_um = float(pitch_um)
+        self._cal_detector = detector
+        self._start_acquisition("Scan Calibration", self._scan_calibration_task, 1, "scan_calibration")
+
+    def _scan_calibration_task(self):
+        prefix = os.path.join(self.path, time.strftime("%H%M%S") + "_scan_calibration")
+        try:
+            self._prepare_scan(prefix, "point")
+        except Exception as e:
+            self.logg.error(f"Calibrate Scan: error preparing the point scan: {e}")
+            self.finish_point_scan()
+            return
+        try:
+            self.devs.daq.run_triggers()
+            self.devs.daq.wait_for_counts()
+        except Exception as e:
+            self.logg.error(f"Calibrate Scan: error running the point scan: {e}")
+            self.finish_point_scan()
+            return
+        self.finish_point_scan()
+        self.fit_scan_calibration(self._cal_pitch_um, prefix, self._cal_detector)
+
+    def fit_scan_calibration(self, pitch_um: float, prefix: str, detector: str = "PMT"):
+        """Fit the galvo scan calibration to the last point-scan image of
+        ``detector`` (a square grid of ``pitch_um``) and make it the
+        calibration in use."""
         x_axis, y_axis, x_name, x_unit, y_name, y_unit = self.trg.display_axes
         if x_axis is None or y_axis is None or x_unit != "V" or y_unit != "V":
             self.logg.error("Calibrate Scan: needs an XY galvo scan image (Point Scan / RESOLFT), "
                             f"the last scan has {x_name} ({x_unit}) x {y_name} ({y_unit}) axes")
             return
-        img, det = self._calibration_image()
-        if img is None:
-            self.logg.error("Calibrate Scan: no image; run a Point Scan of the grid first")
+        x_axis, y_axis = np.asarray(x_axis, dtype=float), np.asarray(y_axis, dtype=float)
+        det = detector
+        img = np.asarray(self.rec.live_rec[self.CAL_DETECTOR_SLOT[det]], dtype=float).copy()
+        if img.size == 0 or np.ptp(img) == 0:
+            self.logg.error(f"Calibrate Scan: the {det} image is empty (no signal)")
             return
         try:
             cal = scan_calibration.calibrate_grid(img, x_axis, y_axis, pitch_um=pitch_um)
         except Exception as e:
-            self.logg.error(f"Calibrate Scan: {e}")
+            self.logg.error(f"Calibrate Scan ({det}): {e}")
+            self.logg.error(f"Calibrate Scan: {det} image {img.shape} (rows x columns), "
+                            f"X {x_axis[0]:.4f} .. {x_axis[-1]:.4f} V, Y {y_axis[0]:.4f} .. {y_axis[-1]:.4f} V")
+            try:
+                tf.imwrite(f"{prefix}_failed_{det}.tif", data=img.astype(np.float32), photometric="minisblack")
+                np.savez(prefix + "_failed_axes.npz", x=x_axis, y=y_axis)
+                self.logg.error(f"Calibrate Scan: image kept as {prefix}_failed_{det}.tif for checking")
+            except Exception as e2:
+                self.logg.error(f"Calibrate Scan: cannot write {prefix}: {e2}")
             return
         cal.info.update({"detector": det, "scan": self.ctrl_panel.get_galvo_scan_set()})
-        prefix = os.path.join(self.path, time.strftime("%H%M%S") + "_scan_calibration")
         try:
             cal.save(prefix + ".json")
             tf.imwrite(prefix + "_grid.tif", data=img.astype(np.float32), photometric="minisblack")
-            np.savez(prefix + "_grid_axes.npz", x=np.asarray(x_axis), y=np.asarray(y_axis))
+            np.savez(prefix + "_grid_axes.npz", x=x_axis, y=y_axis)
         except Exception as e:
             self.logg.error(f"Calibrate Scan: cannot write {prefix}: {e}")
             return

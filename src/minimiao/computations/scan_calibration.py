@@ -30,7 +30,7 @@ import json
 from dataclasses import dataclass, field
 
 import numpy as np
-from scipy.ndimage import gaussian_filter, gaussian_filter1d, uniform_filter1d
+from scipy.ndimage import gaussian_filter, gaussian_filter1d, uniform_filter, uniform_filter1d
 from scipy.signal import find_peaks
 
 
@@ -165,18 +165,44 @@ class ScanCalibration:
 # ---------------------------------------------------------------------------
 def _period_px(img, axis):
     """Grid period (pixels) along ``axis`` from the mean power spectrum of the
-    image lines along that axis."""
+    image lines along that axis (periods from 4 px to a third of the image)."""
     a = np.moveaxis(img, axis, -1)
     a = a - a.mean(axis=-1, keepdims=True)
     n = a.shape[-1]
     spec = (np.abs(np.fft.rfft(a * np.hanning(n), axis=-1)) ** 2).mean(axis=tuple(range(a.ndim - 1)))
-    k_min = 3  # period at most a third of the image
-    k = k_min + int(np.argmax(spec[k_min:]))
-    if 1 <= k < spec.size - 1:  # parabolic peak refinement
+    k_lo, k_hi = 3, max(min(n // 4, spec.size - 1), 4)
+    if k_hi <= k_lo + 1:
+        raise GridCalibrationError(f"Image too small along {'X' if axis == 1 else 'Y'} ({n} px)")
+    k = k_lo + int(np.argmax(spec[k_lo:k_hi]))
+    kf = float(k)
+    if spec[k] >= spec[k - 1] and spec[k] >= spec[k + 1]:  # parabolic peak refinement
         y0, y1, y2 = np.log(spec[k - 1:k + 2] + 1e-30)
         den = y0 - 2 * y1 + y2
-        k = k + (0.5 * (y0 - y2) / den if den else 0.0)
-    return n / k
+        if den < 0:
+            kf += float(np.clip(0.5 * (y0 - y2) / den, -0.5, 0.5))
+    return n / kf
+
+
+def _smooth(img, sigma):
+    """Fast Gaussian-like blur: three box filters (cost independent of sigma)."""
+    w = int(round(np.sqrt(4.0 * sigma * sigma + 1.0)))  # 3 boxes of width w: variance 3 (w^2 - 1) / 12
+    if w < 2:
+        return img
+    out = img
+    for _ in range(3):
+        out = uniform_filter(out, size=w, mode="reflect")
+    return out
+
+
+def _flatten(img, sigma):
+    """Remove slow intensity changes (vignetting, uneven illumination,
+    detector gain) on scales much larger than the grid: subtract the local
+    mean and divide by the local spread (Gaussian windows of ``sigma`` px)."""
+    m = _smooth(img, sigma)
+    d = img - m
+    sd = np.sqrt(_smooth(d * d, sigma))
+    valid = sd > 0.3 * np.median(sd)  # regions without signal (e.g. scan turn-around) stay flat
+    return np.where(valid, d / np.maximum(sd, 1e-12), 0.0)
 
 
 def _bright_lines(img, period):
@@ -192,10 +218,10 @@ def _bright_lines(img, period):
 
 
 def _line_centres(profile, period, min_prominence):
-    """Sub-pixel centres of the bright lines in a 1D profile."""
+    """Sub-pixel centres and half-maximum widths of the bright lines in a 1D profile."""
     peaks, props = find_peaks(profile, distance=max(0.6 * period, 2), prominence=min_prominence)
     half = max(int(round(0.3 * period)), 1)
-    centres = []
+    centres, widths = [], []
     for p in peaks:
         lo, hi = max(p - half, 0), min(p + half + 1, profile.size)
         seg = profile[lo:hi]
@@ -206,7 +232,8 @@ def _line_centres(profile, period, min_prominence):
         if (lo == 0 and w[0] > 0) or (hi == profile.size and w[-1] > 0):
             continue  # line cut by the image edge
         centres.append(float((np.arange(lo, hi) * w).sum() / w.sum()))
-    return np.asarray(centres)
+        widths.append(float(np.count_nonzero(w)))
+    return np.asarray(centres), np.asarray(widths)
 
 
 def _track_lines(rows_centres, period):
@@ -260,18 +287,30 @@ def detect_grid_lines(image, bright=None, band=3, min_points=5):
     if hi <= lo:
         raise GridCalibrationError("The image is empty (no contrast)")
     img = np.clip((img - lo) / (hi - lo), 0, 1)
-    px, py = _period_px(img, 1), _period_px(img, 0)
+    img = gaussian_filter(img, 1.0)
+    # period from an image flattened on a scale far above any usable grid period
+    flat0 = _flatten(img, min(img.shape) / 8)
+    px, py = _period_px(flat0, 1), _period_px(flat0, 0)
+    # then flatten on a few grid periods, which evens out the line contrast
+    img = _flatten(img, 1.5 * max(px, py))
     if bright is None:
         bright = _bright_lines(img, 0.5 * (px + py))
     if not bright:
-        img = 1.0 - img
-    img = gaussian_filter(img, 1.0)
+        img = -img
 
     def lines(a, period):
         # profiles along axis 1 (one per band of rows) -> points on lines across it
         prof = uniform_filter1d(a, size=band, axis=0)
         prom = 0.25 * (np.percentile(prof, 95) - np.percentile(prof, 5))
-        found = [(r, _line_centres(prof[r], period, prom)) for r in range(0, a.shape[0], max(band // 2, 1))]
+        found = [(r, *_line_centres(prof[r], period, prom)) for r in range(0, a.shape[0], max(band // 2, 1))]
+        widths = np.concatenate([w for _, _, w in found]) if found else np.zeros(0)
+        if widths.size:
+            # a line cut by a region without signal (e.g. the scan turn-around) is
+            # narrower than the others and its centre is off: leave it out
+            w_min = 0.75 * np.median(widths)
+            found = [(r, c[w >= w_min]) for r, c, w in found]
+        else:
+            found = []
         return _track_lines(found, period)
 
     r, c, n = lines(img, px)
@@ -389,6 +428,12 @@ def calibrate_grid(image, x_volts, y_volts, pitch_um=10.0, degree=3, bright=None
         "n_lines_x": int(n_vx), "n_lines_y": int(n_hy), "n_points": int(keep_u.sum() + keep_v.sum()),
         "n_outliers": int((~keep_u).sum() + (~keep_v).sum()), "degree": int(degree), **det,
     }
+    n_all = keep_u.size + keep_v.size
+    if cal.info["residual_rms_um"] > 0.1 * pitch_um or cal.info["n_outliers"] > 0.3 * n_all:
+        raise GridCalibrationError(
+            f"The detected lines do not form a regular {pitch_um:g} um grid (fit residual "
+            f"{cal.info['residual_rms_um']:.2f} um, {cal.info['n_outliers']} of {n_all} points rejected): "
+            f"the image shows no clear grid. Check the detector, focus and laser power.")
     if min(n_vx, n_hy) < MIN_LINES_NONLINEARITY:
         cal.info["warning"] = (f"Only {n_vx} x {n_hy} grid lines: the scale is measured, but the scan "
                                f"nonlinearity needs at least {MIN_LINES_NONLINEARITY} lines per axis "

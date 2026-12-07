@@ -13,7 +13,7 @@ from . import custom_widgets as cw
 
 class ControlPanel(QWidget):
     Signal_galvo_set = pyqtSignal(float, float)
-    Signal_scan_calibrate = pyqtSignal(float)  # grid pitch um
+    Signal_scan_calibrate = pyqtSignal(float, str)  # grid pitch um, detector "PMT" / "APD"
     Signal_stand_z_move = pyqtSignal(int)
     Signal_obj_corr_move = pyqtSignal(int)
     Signal_piezo_move = pyqtSignal(str, float)
@@ -122,6 +122,7 @@ class ControlPanel(QWidget):
         self.QPushButton_save_new_galvo_scan_preset = cw.PushButtonWidget("New Scan")
         self.QDoubleSpinBox_grid_pitch = cw.DoubleSpinBoxWidget(0.1, 1000, 0.1, 2, 10.0)
         self.QPushButton_scan_calibrate = cw.PushButtonWidget("Calibrate Scan")
+        self.QComboBox_cal_detector = cw.ComboBoxWidget(list_items=["PMT", "APD"])
 
         galvo_scroll_layout.addWidget(cw.LabelWidget(str('Galvo Scanner')), 0, 0)
         galvo_scroll_layout.addWidget(cw.LabelWidget(str('Axis - X')), 0, 1)
@@ -153,6 +154,8 @@ class ControlPanel(QWidget):
         galvo_scroll_layout.addWidget(cw.LabelWidget(str('Grid Pitch / um')), 11, 0)
         galvo_scroll_layout.addWidget(self.QDoubleSpinBox_grid_pitch, 11, 1)
         galvo_scroll_layout.addWidget(self.QPushButton_scan_calibrate, 11, 2)
+        galvo_scroll_layout.addWidget(cw.LabelWidget(str('Calib Detector')), 12, 0)
+        galvo_scroll_layout.addWidget(self.QComboBox_cal_detector, 12, 1)
 
         group_layout = QHBoxLayout(group)
         group_layout.addWidget(piezo_scroll_area)
@@ -357,7 +360,8 @@ class ControlPanel(QWidget):
 
     @pyqtSlot()
     def calibrate_scan(self):
-        self.Signal_scan_calibrate.emit(self.QDoubleSpinBox_grid_pitch.value())
+        self.Signal_scan_calibrate.emit(self.QDoubleSpinBox_grid_pitch.value(),
+                                        self.QComboBox_cal_detector.currentText())
 
     def get_galvo_scan_set(self):
         return self.QComboBox_galvo_scan_presets.currentText()
