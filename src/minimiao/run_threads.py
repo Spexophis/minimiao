@@ -76,8 +76,12 @@ class PhotonCountList:
             data_list.extend([0])
         self.count_lists = [deque(maxlen=max_length) for _ in range(n)]
         self.ind_lists = [deque(maxlen=max_length) for _ in range(n)]
-        self.count_starts = [1 for _ in range(n)]
-        self.count_ends = [1 for _ in range(n)]
+        # Trace position j holds the counter latch at sample clock edge j minus the
+        # previous latch, i.e. the photons of trigger sample j-1 (the analog PMT
+        # value at edge j is stored at position j as well). The gate mask is
+        # shifted by one sample to match (ImgRecon.point_scan_gate_mask).
+        self.count_starts = [0 for _ in range(n)]
+        self.count_ends = [0 for _ in range(n)]
         self.count_lens = [max_length for _ in range(n)]
         self.callback = None
         self.request = None
@@ -103,11 +107,11 @@ class PhotonCountList:
 
     def new_run(self):
         """Call before (re)starting the counter tasks: a restarted counter counts
-        from 0 again and its first sample is trace position 1."""
+        from 0 again and its first sample is trace position 0."""
         with self.lock:
             for ind in range(len(self.data_lists)):
                 self.data_lists[ind].append(0)
-                self.count_ends[ind] = 1
+                self.count_ends[ind] = 0
 
     def snapshot(self, ind, n):
         """Copy of the last ``n`` counts of counter ``ind`` (safe while it is being filled)."""
