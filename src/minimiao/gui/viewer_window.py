@@ -384,6 +384,12 @@ class LiveViewer(QWidget):
         if not self.btn_profile_1.isChecked():
             self.data_curve_1.setData(xt, counts_1)
 
+    def set_axis_labels(self, x_name="X Position", x_unit="V", y_name="Y Position", y_unit="V"):
+        """Axis labels of both image plots (e.g. lateral position in V and Z in um)."""
+        for plot in (self.graph_plot_0, self.graph_plot_1):
+            plot.setLabel('left', y_name, units=y_unit)
+            plot.setLabel('bottom', x_name, units=x_unit)
+
     def set_graph_with_axes(self, img_0: np.ndarray, img_1: np.ndarray,
                             x_axis=None, y_axis=None, levels=None):
         self.set_graph_image(img_0, img_1, levels)

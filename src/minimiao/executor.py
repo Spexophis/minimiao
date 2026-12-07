@@ -257,13 +257,29 @@ class CommandExecutor(QObject):
         if daq.analog_pmt_data is not None:
             daq.analog_pmt_data.on_update(recon.point_scan_live_recon)
 
+    def _show_scan_axes(self):
+        """Draw the live images on the axes of the current scan (GUI thread)."""
+        x_axis, y_axis, x_name, x_unit, y_name, y_unit = self.trg.display_axes
+        self.viewer.set_axis_labels(x_name, x_unit, y_name, y_unit)
+        self.viewer.set_graph_with_axes(self.rec.live_rec[0], self.rec.live_rec[1], x_axis, y_axis)
+
+    def _set_pixel_cycle(self, recon, n_total):
+        """Pixel-cycle scans (RESOLFT, PSF section): tell ``recon`` how to cut the
+        trace into per-pixel cycles (saved photon counts)."""
+        n_lines, n_pixels = self.trg.scan_shape
+        pad, lead = self.trg.scan_line_pad, self.trg.scan_frame_lead
+        cycle = ((n_total - lead) // n_lines - pad) // n_pixels
+        if lead + n_lines * (n_pixels * cycle + pad) == n_total:
+            recon.set_pixel_cycle(cycle, pad, lead)
+        else:
+            self.logg.error(f"Cannot split {n_total} samples into {n_lines} lines x {n_pixels} pixel cycles")
+
     def _set_scan_recon(self, recon, gates, dwell):
         """Point-scan reconstruction of the current galvo frame: one gate row
         and dwell per detector slot (APD, PMT)."""
         recon.point_scan_gate_mask = gates
-        recon.set_point_scan_params(n_lines=self.trg.galvo_scan_pos[1],
-                                    n_pixels=self.trg.galvo_scan_pos[0],
-                                    dwell_samples=dwell)
+        n_lines, n_pixels = self.trg.scan_shape  # set by the generator of the current scan
+        recon.set_point_scan_params(n_lines=n_lines, n_pixels=n_pixels, dwell_samples=dwell)
 
     def prepare_video(self, vd_mod, finite=False):
         self.lasers = self.ctrl_panel.get_lasers()
@@ -274,6 +290,8 @@ class CommandExecutor(QObject):
         readers = self._detector_readers()
         if vd_mod in ("RESOLFT Scan", "Point Scan 3D"):
             dtr, gtr, dch, gch, pos, gts, pdw = self.trg.generate_resolft_scan_2d(self.lasers)
+        elif vd_mod in self.PSF_MODES:
+            dtr, gtr, dch, gch, pos, gts, pdw = self.trg.generate_section_scan(self.lasers, self.PSF_MODES[vd_mod])
         elif vd_mod == "Point Scan":
             dtr, gtr, dch, gch, pos, gts = self.trg.generate_point_scan_2d(self.lasers)
             pdw = 1
@@ -291,7 +309,7 @@ class CommandExecutor(QObject):
 
         self.viewer.photon_pool.reset_buffer(max_len=self.devs.daq.photon_counter_length,
                                              dt_s=1 / self.devs.daq.sample_rate,
-                                             px=(self.trg.galvo_scan_pos[1], self.trg.galvo_scan_pos[0]))
+                                             px=tuple(self.trg.scan_shape))
         if getattr(self.viewer, "psr_worker", None) is None:
             self.viewer.psr_worker = run_threads.PSLiveWorker(self.rec,
                                                               self.devs.daq.counter_data,
@@ -305,7 +323,7 @@ class CommandExecutor(QObject):
     def video(self, sw: bool, md: str):
         if sw:
             scan = self.ctrl_panel.get_galvo_scan_set()
-            if scan.lower().replace('_', ' ').startswith(md.lower()):
+            if md in self.PSF_MODES or scan.lower().replace('_', ' ').startswith(md.lower()):
                 try:
                     self.prepare_video(md)
                     self.logg.info(f"Finish preparing video")
@@ -326,8 +344,7 @@ class CommandExecutor(QObject):
             self.devs.daq.run_triggers()
             self.viewer.stream_trace(self.viewer.photon_pool.xt, self.viewer.photon_pool.buf_0,
                                      self.viewer.photon_pool.buf_1)
-            self.viewer.set_graph_with_axes(self.rec.live_rec[0], self.rec.live_rec[1], self.trg.dot_pos[0],
-                                            self.trg.dot_pos[1])
+            self._show_scan_axes()
             self.logg.info("Live Video Started")
         except Exception as e:
             self.logg.error(f"Error starting imaging video: {e}")
@@ -482,11 +499,10 @@ class CommandExecutor(QObject):
             self.viewer.psr_fn = 1
             self.viewer.photon_pool.reset_buffer(max_len=self.devs.daq.photon_counter_length,
                                                  dt_s=1 / self.devs.daq.sample_rate,
-                                                 px=(self.trg.galvo_scan_pos[1], self.trg.galvo_scan_pos[0]))
+                                                 px=tuple(self.trg.scan_shape))
             self.viewer.stream_trace(self.viewer.photon_pool.xt, self.viewer.photon_pool.buf_0,
                                      self.viewer.photon_pool.buf_1)
-            self.viewer.set_graph_with_axes(self.rec.live_rec[0], self.rec.live_rec[1],
-                                            self.trg.dot_pos[0], self.trg.dot_pos[1])
+            self._show_scan_axes()
             self.viewer.psr_worker = run_threads.PSLiveWorker(self.rec, counter_data, analog_pmt_data,
                                                               fps=10, parent=self.viewer)
             self.viewer.psr_worker.psr_ready.connect(self.viewer.photon_pool.new_acquire)
@@ -557,6 +573,8 @@ class CommandExecutor(QObject):
             self.run_point_scan_3d(acq_num)
         elif acq_mod == "Labeling Measurement":
             self.run_labelling_measurement(acq_num)
+        elif acq_mod in self.PSF_MODES:
+            self.run_psf_scan(acq_num, acq_mod)
         else:
             self.logg.error(f"Invalid video mode")
 
@@ -602,6 +620,9 @@ class CommandExecutor(QObject):
         try:
             if self.devs.daq.analog_data is not None:
                 np.save(str(fd + r"_" + scan + r"_position_records.npy"), self.devs.daq.analog_data)
+            x_axis, y_axis, x_name, x_unit, y_name, y_unit = self.trg.display_axes
+            np.savez(str(fd + r"_" + scan + r"_axes.npz"), x=np.asarray(x_axis), y=np.asarray(y_axis),
+                     x_name=f"{x_name} ({x_unit})", y_name=f"{y_name} ({y_unit})")  # image columns / rows
             with pd.ExcelWriter(str(fd + r"_" + scan + r"_scan_positions.xlsx"), engine="openpyxl") as writer:
                 # single piezo axis (z)
                 df_pos = pd.DataFrame(np.atleast_1d(self.trg.piezo_scan_positions), columns=["axis_z"])
@@ -609,15 +630,21 @@ class CommandExecutor(QObject):
         except Exception as e:
             self.logg.error(f"Error writing piezo scanning data: {e}")
 
-    def _prepare_scan(self, prefix, resolft: bool):
-        """Write the triggers of one 2D galvo frame (RESOLFT or point scan),
-        set up the reconstruction and arm the APD / PMT."""
+    # live / acquisition mode name -> scanned galvo axis of the PSF section (with z)
+    PSF_MODES = {"PSF XZ": 0, "PSF YZ": 1}
+
+    def _prepare_scan(self, prefix, kind: str):
+        """Write the triggers of one frame - kind "resolft" / "point" (2D galvo) or
+        "psf_xz" / "psf_yz" (section with the piezo) - set up the reconstruction
+        and arm the APD / PMT."""
         self.lasers = self.ctrl_panel.get_lasers()
         self.set_lasers(self.lasers)
         self.update_trigger_parameters()
         readers = self._detector_readers(positions=True)
-        if resolft:
+        if kind == "resolft":
             dtr, gtr, dch, gch, pos, gts, pdw = self.trg.generate_resolft_scan_2d(self.lasers)
+        elif kind in ("psf_xz", "psf_yz"):
+            dtr, gtr, dch, gch, pos, gts, pdw = self.trg.generate_section_scan(self.lasers, 0 if kind == "psf_xz" else 1)
         else:
             dtr, gtr, dch, gch, pos, gts = self.trg.generate_point_scan_2d(self.lasers)
             pdw = 1
@@ -625,25 +652,16 @@ class CommandExecutor(QObject):
                                      digital_sequences=dtr, digital_channels=dch,
                                      reader_channels=readers, finite=True)
         self._set_scan_recon(self.rec, gts, pdw)
-        if resolft:
-            # each pixel is one trigger cycle, each line ends with the galvo flyback padding
-            nx, ny = self.trg.galvo_scan_pos[0], self.trg.galvo_scan_pos[1]
-            line_pad = self.trg.resolft_line_pad  # flyback + line-start hold after each line's last pixel
-            lead = self.trg.resolft_frame_lead  # move + hold before the first line
-            n_total = dtr.shape[-1]
-            cycle = ((n_total - lead) // ny - line_pad) // nx
-            if lead + ny * (nx * cycle + line_pad) == n_total:
-                self.rec.set_pixel_cycle(cycle, line_pad, lead)
-            else:
-                self.logg.error(f"Cannot split {n_total} samples into {ny} lines x {nx} pixel cycles")
+        if kind != "point":
+            # each pixel is one trigger cycle; lines end with flyback (+ piezo move) padding
+            self._set_pixel_cycle(self.rec, dtr.shape[-1])
         self.rec.prepare_point_scan_live_recon()
         self._arm_detectors(self.rec, dtr.shape[-1])
-        name = "resolft" if resolft else "point"
-        np.save(str(prefix + f"_{name}_scanning_triggers.npy"), np.vstack((np.array(gtr), np.array(dtr))))
+        np.save(str(prefix + f"_{kind}_scanning_triggers.npy"), np.vstack((np.array(gtr), np.array(dtr))))
         self._emit_acquisition_live()
 
     def prepare_resolft_scan(self, prefix):
-        self._prepare_scan(prefix, resolft=True)
+        self._prepare_scan(prefix, "resolft")
 
     def resolft_scan(self):
         tim = time.strftime("%Y%m%d%H%M%S")
@@ -678,8 +696,43 @@ class CommandExecutor(QObject):
     def run_resolft_scan(self, n: int):
         self._start_acquisition("RESOLFT Scanning Acquisition", self.resolft_scan, n, "resolft_scan")
 
+    def psf_scan(self, kind):
+        tim = time.strftime("%Y%m%d%H%M%S")
+        prefix = self._next_file_prefix(tim)
+        try:
+            self._prepare_scan(prefix, kind)
+        except Exception as e:
+            self.logg.error(f"Error preparing PSF section scanning: {e}")
+            self.finish_psf_scan()  # lasers off, DAQ tasks released
+            return
+        try:
+            self.devs.daq.run_triggers()
+            self.devs.daq.wait_for_counts()
+            self._save_scan_result(tim, prefix)
+        except Exception as e:
+            self.logg.error(f"Error running PSF section scanning: {e}")
+        self.finish_psf_scan()
+
+    def finish_psf_scan(self):
+        try:
+            self.devs.daq.stop_photon_count()
+            self.devs.daq.stop_pmt_read()
+            self.devs.daq.stop_triggers()
+            self.lasers_off()
+            self.reset_galvo_positions()
+            # piezo back to the GUI z origin (it is part of the scan waveform)
+            self.devs.daq.set_piezo_position([float(self.trg.piezo_position)], [2])
+            self.sig_piezo_z.emit(float(self.trg.piezo_position) * self.trg.piezo_conv_factor)
+            self.logg.info("PSF section acquired")
+        except Exception as e:
+            self.logg.error(f"Error stopping PSF section scanning: {e}")
+
+    def run_psf_scan(self, n: int, mode: str):
+        kind = "psf_xz" if self.PSF_MODES[mode] == 0 else "psf_yz"
+        self._start_acquisition(f"{mode} Acquisition", lambda: self.psf_scan(kind), n, kind)
+
     def prepare_point_scan(self, prefix):
-        self._prepare_scan(prefix, resolft=False)
+        self._prepare_scan(prefix, "point")
 
     def point_scan(self):
         tim = time.strftime("%Y%m%d%H%M%S")
@@ -715,7 +768,7 @@ class CommandExecutor(QObject):
         self._start_acquisition("Point Scanning Acquisition", self.point_scan, n, "point_scan")
 
     def prepare_point_scan_3d(self, prefix):
-        self._prepare_scan(prefix, resolft=False)
+        self._prepare_scan(prefix, "point")
 
     # Point Scan 3D: z stack with the piezo, through the GUI z range / step (um),
     # centred on the GUI origin; the piezo returns to the origin afterwards.
@@ -1003,7 +1056,7 @@ class CommandExecutor(QObject):
             self._arm_detectors(self.rec, dtr.shape[-1])
             self.viewer.photon_pool.reset_buffer(max_len=self.devs.daq.photon_counter_length,
                                                  dt_s=1 / self.devs.daq.sample_rate,
-                                                 px=(self.trg.galvo_scan_pos[1], self.trg.galvo_scan_pos[0]))
+                                                 px=tuple(self.trg.scan_shape))
             if getattr(self.viewer, "psr_worker", None) is None:
                 self.viewer.psr_worker = run_threads.PSLiveWorker(self.rec, self.devs.daq.counter_data,
                                                                   self.devs.daq.analog_pmt_data,
@@ -1015,8 +1068,7 @@ class CommandExecutor(QObject):
             self.devs.daq.run_triggers()
             self.viewer.stream_trace(self.viewer.photon_pool.xt, self.viewer.photon_pool.buf_0,
                                      self.viewer.photon_pool.buf_1)
-            self.viewer.set_graph_with_axes(self.rec.live_rec[0], self.rec.live_rec[1], self.trg.dot_pos[0],
-                                            self.trg.dot_pos[1])
+            self._show_scan_axes()
         except Exception as e:
             self.logg.error(f"Error preparing auto ROI: {e}")
             self.devs.daq.stop_triggers()

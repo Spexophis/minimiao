@@ -34,6 +34,21 @@ class TriggerSequence:
     # position (last line) to the first pixel, then hold (so repeated frames in
     # live video join smoothly and a frame starting from rest settles first)
     resolft_frame_lead = 0
+    # PSF section scan (XZ / YZ): wait after each piezo move to the next plane
+    section_piezo_settle_s = 0.02
+    # Geometry of the last generated scan, for reconstruction and display:
+    # image shape (lines, pixels), samples after each line / before the first
+    # line (pixel-cycle scans), and the display axes (values and labels).
+    scan_shape = (0, 0)
+    scan_line_pad = 0
+    scan_frame_lead = 0
+    display_axes = (None, None, "X Position", "V", "Y Position", "V")
+
+    def _set_scan_geometry(self, n_lines, n_pixels, line_pad=0, frame_lead=0, axes=None):
+        self.scan_shape = (int(n_lines), int(n_pixels))
+        self.scan_line_pad = int(line_pad)
+        self.scan_frame_lead = int(frame_lead)
+        self.display_axes = axes or (self.dot_pos[0], self.dot_pos[1], "X Position", "V", "Y Position", "V")
 
     def _galvo_tau_samples(self, n_tau):
         """``n_tau`` galvo time constants (closed-loop bandwidth model) in samples."""
@@ -83,13 +98,17 @@ class TriggerSequence:
         self.piezo_range = 1.0
         self.piezo_position = 50.
         self.piezo_return_time = 0.04  # ~40 ms
-        self.piezo_return_samples = int(np.ceil(self.piezo_return_time * self.sample_rate))
         self.piezo_step = self.piezo_step / self.piezo_conv_factor
         self.piezo_range = self.piezo_range / self.piezo_conv_factor
         self.piezo_position = self.piezo_position / self.piezo_conv_factor
         self.piezo_start = self.piezo_position - (self.piezo_range / 2)
         self.piezo_scan_pos = self._n_piezo_planes()
         self.piezo_scan_positions = self.piezo_start + self.piezo_step * np.arange(self.piezo_scan_pos)
+
+    @property
+    def piezo_return_samples(self) -> int:
+        """Piezo move time between planes in samples (follows the GUI return time and the sample rate)."""
+        return int(np.ceil(self.piezo_return_time * self.sample_rate))
 
     def _n_piezo_planes(self):
         """Planes from origin - range/2 to origin + range/2 in piezo steps (both ends included)."""
@@ -267,7 +286,82 @@ class TriggerSequence:
         galvo_sequences[n] = np.concatenate((lead_y, galvo_sequences[n]))
         digital_triggers = np.pad(digital_triggers, ((0, 0), (lead_x.size, 0)))
         gates = np.pad(gates, ((0, 0), (lead_x.size, 0)))
+        self._set_scan_geometry(self.galvo_scan_pos[1], self.galvo_scan_pos[0],
+                                self.resolft_line_pad, self.resolft_frame_lead)
         return digital_triggers, convert_list(galvo_sequences, self.galvo_fast_axis), dig_chs, gv_chs, pos, gates, dwl
+
+    def generate_section_scan(self, lasers, axis=0):
+        """
+        PSF cross-section scan: XZ (``axis`` 0) or YZ (``axis`` 1), for aligning
+        and characterising the focal spot or the doughnut.
+
+        Same pixel cycle as ``generate_resolft_scan_2d``: the laser / detector TTL
+        cycle, then the galvo step to the next pixel (lasers off). A line steps
+        the galvo along ``axis`` through its scan positions; the other galvo
+        stays at its origin. After each line the galvo flies back while the
+        piezo moves to the next z plane (piezo_scan_positions, from the GUI z
+        origin / range / step), then both settle. The frame starts with a
+        lead-in that brings the piezo back to the first plane, so repeated
+        frames (live video) join smoothly.
+
+        Returns digital_triggers, analog_sequences (galvo x, galvo y, piezo),
+        dig_chs, analog_chs [0, 1, 2], pixels, gates (APD, PMT), dwell per
+        pixel (APD, PMT). The image is (z planes, pixels along ``axis``).
+        """
+        if axis not in (0, 1):
+            raise ValueError("axis must be 0 (XZ) or 1 (YZ)")
+        dtr_c, dig_chs, _, gates_c, dwl = self.generate_digital_triggers_for_galvo_scan(lasers)
+        cyc = dtr_c.shape[1]
+        n_step = self.galvo_step_response_samples
+        lat = np.asarray(self.dot_pos[axis], dtype=float)
+        nx = lat.size
+        z_v = np.atleast_1d(np.asarray(self.piezo_scan_positions, dtype=float))
+        nz = z_v.size
+        if nx < 2 or nz < 1:
+            raise ValueError(f"Section scan needs >= 2 pixels along the axis and >= 1 z plane (got {nx}, {nz})")
+        if z_v.min() < 0 or z_v.max() > 10:
+            raise ValueError("Section scan z planes are outside the piezo range (0 .. 10 V)")
+        sr = self.sample_rate
+        # one line: hold each pixel for the TTL cycle, step to the next in the last n_step samples
+        line = np.repeat(lat, cyc)
+        step_t = np.arange(n_step) * 1e6 / sr
+        for i in range(nx - 1):
+            seg, _, _ = self.galvo.get_trajectory(step_t, p0=lat[i], v0=0, p1=lat[i + 1], v1=0)
+            line[(i + 1) * cyc - n_step:(i + 1) * cyc] = seg
+        # line end: galvo flyback and piezo move (in parallel), then both settle
+        fly, _ = self._frame_lead_in(lat[-1], 0.0, lat[0], 0.0, 0)
+        n_piezo = max(int(self.piezo_return_samples), 2)
+        n_move = max(fly.size, n_piezo)
+        settle = max(self._galvo_tau_samples(self.resolft_line_settle_tau),
+                     int(round(self.section_piezo_settle_s * sr)))
+        pad = n_move + settle
+        fly = np.r_[fly, np.full(pad - fly.size, lat[0])]
+        ramp = 0.5 * (1 - np.cos(np.pi * (np.arange(1, n_piezo + 1) / n_piezo)))  # smooth 0 -> 1
+        lat_seq, z_seq = [], []
+        for k in range(nz):
+            lat_seq += [line, fly]
+            z_next = z_v[k + 1] if k + 1 < nz else z_v[k]
+            z_line = np.full(nx * cyc + pad, z_v[k])
+            z_line[nx * cyc:nx * cyc + n_piezo] = z_v[k] + (z_next - z_v[k]) * ramp
+            z_line[nx * cyc + n_piezo:] = z_next
+            z_seq.append(z_line)
+        # frame lead-in: piezo back from the last plane to the first, galvo on the first pixel
+        lead_z = np.r_[z_v[-1] + (z_v[0] - z_v[-1]) * ramp, np.full(settle, z_v[0])]
+        lead = lead_z.size
+        lat_seq = np.concatenate([np.full(lead, lat[0])] + lat_seq)
+        z_seq = np.concatenate([lead_z] + z_seq)
+        hold = np.full(lat_seq.size, float(self.galvo_origins[1 - axis]))
+        galvo = [lat_seq, hold] if axis == 0 else [hold, lat_seq]
+        galvo = convert_list(galvo, self.galvo_fast_axis)
+        analog = np.vstack((galvo, z_seq))
+        line_d = np.pad(np.tile(dtr_c, nx), ((0, 0), (0, pad)))
+        line_g = np.pad(np.tile(gates_c, nx), ((0, 0), (0, pad)))
+        digital_triggers = np.pad(np.tile(line_d, nz), ((0, 0), (lead, 0)))
+        gates = np.pad(np.tile(line_g, nz), ((0, 0), (lead, 0)))
+        name = "X" if axis == 0 else "Y"
+        self._set_scan_geometry(nz, nx, pad, lead,
+                                axes=(lat, z_v * self.piezo_conv_factor, f"{name} Position", "V", "Z", "um"))
+        return digital_triggers, analog, dig_chs, [0, 1, 2], nx * nz, gates, dwl
 
     def _frame_lead_in(self, x0, y0, x1, y1, hold):
         """Minimum-jerk move (x0, y0) -> (x1, y1), at least galvo_return_samples long and
@@ -301,6 +395,7 @@ class TriggerSequence:
         digital_channels = list(lasers) + [self.APD_CH]
         digital_triggers = np.array([gate_ttl for _ in digital_channels])
         gates = np.array([gate_ttl, gate_ttl])
+        self._set_scan_geometry(self.galvo_scan_pos[1], self.galvo_scan_pos[0])
         return digital_triggers, convert_list(galvo_sequences, self.galvo_fast_axis), digital_channels, gv_chs, pos, gates
 
     def _generate_1d_galvo_point_scan(self, lasers, scan_axis: int):
