@@ -601,6 +601,8 @@ class GalvoWaveform:
                 f"The servo cannot track the command waveform. "
                 f"Reduce scan speed or increase t_line."
             )
+        elif phase_lag > 25.0 and getattr(self, "lag_compensated", False):
+            info.append(f"Phase lag @ f_line {phase_lag:.1f}° (> 25°): compensated by the scan timing")
         elif phase_lag > 25.0:
             warnings.append(
                 f"Phase lag at line frequency ({line_freq:.1f} Hz) is {phase_lag:.1f}°. "
@@ -680,18 +682,27 @@ class GalvoWaveform:
         back_samps = int(np.ceil(self.t_flyback_us * 1e-6 * sr))
         lead = run_in_samps + lag_samps  # constant-speed samples before the first read pixel
 
+        # constant acceleration from rest that reaches the scan speed exactly at
+        # the first scan sample (one sample after the ramp's last one), so the
+        # command has no velocity step at the ramp / scan junction
         ramp_t = np.arange(ramp_samps) * dt_us
-        ramp_curve = 0.5 * self.ramp_acc_v_us2 * ramp_t ** 2
-        offset = self.pixel_sx - self.scan_velocity_v_us * run_in_samps * dt_us - ramp_curve[-1]
+        t_ramp = ramp_samps * dt_us
+        ramp_acc = self.scan_velocity_v_us / t_ramp if t_ramp > 0 else 0.0
+        ramp_curve = 0.5 * ramp_acc * ramp_t ** 2
+        offset = self.pixel_sx - self.scan_velocity_v_us * run_in_samps * dt_us - 0.5 * ramp_acc * t_ramp ** 2
         ramp_curve += offset
         scan_t = (np.arange(run_in_samps + scan_samps + lag_samps) - run_in_samps) * dt_us
         scan_curve = self.scan_velocity_v_us * scan_t + self.pixel_sx
         # flyback: the set time, lengthened if the return would exceed the galvo limits
+        # The flyback starts at the last scan sample (its first point, dropped,
+        # is that sample) so the command keeps the scan speed into it.
         for _ in range(40):
             back_t = np.arange(back_samps) * dt_us
             try:
-                back_curve, vel, acc = self.get_trajectory(back_t, p0=scan_curve[-1] - ramp_curve[0],
+                back_curve, vel, acc = self.get_trajectory(np.arange(back_samps + 1) * dt_us,
+                                                           p0=scan_curve[-1] - ramp_curve[0],
                                                            v0=self.scan_velocity_v_us)
+                back_curve = back_curve[1:]
                 break
             except ValueError:
                 back_samps = int(np.ceil(back_samps * 1.2))

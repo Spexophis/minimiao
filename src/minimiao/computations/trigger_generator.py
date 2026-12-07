@@ -3,6 +3,8 @@
 # Licensed under the MIT License.
 
 
+import math
+
 import numpy as np
 
 from minimiao import logger
@@ -168,7 +170,52 @@ class TriggerSequence:
         if sample_rate is not None:
             self.sample_rate = sample_rate  # Hz
 
+    def auto_galvo_times(self, ranges=None, steps=None, sample_rate=None):
+        """Shortest galvo times (us) for a scan, from the galvo model.
+
+        The moves are minimum-jerk curves, which must stay inside the galvo's
+        command velocity / acceleration limits, and the galvo model's rules
+        for settling are kept (the limits _validate checks):
+
+        - confocal ramp: 2 x the bang-bang time across the fast-axis field,
+          and long enough to reach the scan speed at the acceleration limit;
+        - confocal flyback: 2.5 x the bang-bang time of the flyback swing
+          (transit + settling);
+        - RESOLFT pixel step: 2.5 x the mirror's small-step response;
+        - RESOLFT line return: 2.5 x the bang-bang time across the line.
+
+        With the scan calibration the command swing is larger than the
+        nominal one on some axes; the times are for the larger swing.
+        Returns {"ramp", "flyback", "step", "return"} in whole us.
+        """
+        gs = self.galvo.gs
+        ranges = [abs(float(r)) for r in (self.galvo_ranges if ranges is None else ranges)]
+        steps = [abs(float(st)) for st in (self.dot_steps if steps is None else steps)]
+        sr = float(self.sample_rate if sample_rate is None else sample_rate)
+        k = 1.0
+        if self.scan_corrector is not None:  # nominal -> command volts, worst axis
+            k = float(np.max(np.abs(self.scan_corrector.lin).sum(axis=1)))
+        ranges, steps = [r * k for r in ranges], [st * k for st in steps]
+        deg = gs.deg_per_volt_mechanical
+        a_max, v_max = gs.max_command_accel_V_per_us2, gs.max_command_velocity_V_per_us
+
+        def min_jerk(d):  # rest-to-rest minimum-jerk move of d volts inside the limits
+            return max(math.sqrt(5.7735 * d / a_max), 1.875 * d / v_max) if d > 0 else 0.0
+
+        settle = 2.5 * gs.motor.step_response_3mm_mirror_us
+        fast = ranges[0]
+        v_scan = steps[0] * sr * 1e-6  # V/us
+        ramp = max(2.0 * gs.min_step_time_us(fast * deg), v_scan / a_max, 1e6 / sr)
+        flyback = max(2.5 * gs.min_step_time_us(2.0 * fast * deg), min_jerk(fast), settle)
+        step = max(settle, min_jerk(max(steps)))
+        ret = max(2.5 * gs.min_step_time_us(max(ranges) * deg), min_jerk(max(ranges)), step)
+        return {name: int(math.ceil(t)) for name, t in
+                (("ramp", ramp), ("flyback", flyback), ("step", step), ("return", ret))}
+
     def update_galvo_scan_parameters(self, origins=None, ranges=None, foci=None, offsets=None, returns=None):
+        """Scan field (origins, ranges, pixel steps, offsets: volts). The galvo
+        times are set automatically to the shortest safe values
+        (auto_galvo_times); ``returns`` is accepted for old callers and ignored."""
         original_values = {"galvo_origins": self.galvo_origins, "galvo_ranges": self.galvo_ranges,
                            "galvo_starts": self.galvo_starts, "galvo_stops": self.galvo_stops,
                            "galvo_offset": self.galvo_offsets, "dot_steps": self.dot_steps, "dot_pos": self.dot_pos,
@@ -183,12 +230,9 @@ class TriggerSequence:
                 self.dot_steps = foci
             if offsets is not None:
                 self.galvo_offsets = offsets
-            if returns is not None:
-                # (confocal ramp, confocal flyback, RESOLFT pixel step[, RESOLFT line return]) in us;
-                # without the 4th value the RESOLFT line return is the flyback (older settings)
-                returns = list(returns)
-                self.galvo_ramp_time, self.point_flyback_time, self.galvo_step_response = returns[:3]
-                self.galvo_return_time = returns[3] if len(returns) > 3 else returns[1]
+            times = self.auto_galvo_times()
+            self.galvo_ramp_time, self.point_flyback_time = times["ramp"], times["flyback"]
+            self.galvo_step_response, self.galvo_return_time = times["step"], times["return"]
             self.galvo_starts = [o_ - r_ / 2 for (o_, r_) in zip(self.galvo_origins, self.galvo_ranges)]
             self.galvo_stops = [o_ + r_ / 2 for (o_, r_) in zip(self.galvo_origins, self.galvo_ranges)]
             self.dot_pos = [np.arange(dot_start, galvo_stop, dot_step) for (dot_start, galvo_stop, dot_step) in
@@ -197,6 +241,8 @@ class TriggerSequence:
             self.galvo_ramp_time_samples = round(self.galvo_ramp_time * 1e-6 * self.sample_rate)
             self.galvo_step_response_samples = round(self.galvo_step_response * 1e-6 * self.sample_rate)
             self.galvo_return_samples = round(self.galvo_return_time * 1e-6 * self.sample_rate)
+            # the point scan compensates the galvo lag (its phase lag is then no distortion)
+            self.galvo.lag_compensated = bool(self.point_scan_lag_compensation)
             self.galvo.set_params(sample_rate_hz=self.sample_rate,
                                   start_s=self.galvo_starts, pixel_s=self.dot_steps, pixels_lines=self.galvo_scan_pos,
                                   t_ramp_us=self.galvo_ramp_time, t_flyback_us=self.point_flyback_time,

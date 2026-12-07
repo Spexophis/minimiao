@@ -122,7 +122,7 @@ class CommandExecutor(QObject):
                 tau_us=1e6 / (2 * np.pi * float(trg.galvo.gs.closed_loop_bandwidth_Hz)),
                 run_in_tau=float(trg.point_scan_run_in_tau) if lag else 0.0, lag_tau=1.0 if lag else 0.0,
                 line_settle_tau=float(trg.resolft_line_settle_tau), pixel_settle_tau=float(trg.resolft_pixel_settle_tau),
-                apd_ch=trg.APD_CH, pmt_ch=trg.PMT_CH)
+                apd_ch=trg.APD_CH, pmt_ch=trg.PMT_CH, timing_fn=trg.auto_galvo_times)
         except Exception as e:
             self.logg.error(f"Galvo panel timing constants: {e}")
 
@@ -309,9 +309,12 @@ class CommandExecutor(QObject):
     @pyqtSlot()
     def update_galvo_scanner(self):
         self.trg.galvo_fast_axis = self.ctrl_panel.get_galvo_fast_axis()
-        galvo_positions, galvo_ranges, dot_steps, offset, ret = self.ctrl_panel.get_galvo_scan_parameters()
+        galvo_positions, galvo_ranges, dot_steps, offset = self.ctrl_panel.get_galvo_scan_parameters()
         self.trg.update_galvo_scan_parameters(origins=galvo_positions, ranges=galvo_ranges, foci=dot_steps,
-                                              offsets=offset, returns=ret)
+                                              offsets=offset)
+        self.logg.info(f"Galvo times (automatic): ramp {self.trg.galvo_ramp_time} us, flyback "
+                       f"{self.trg.point_flyback_time} us, pixel step {self.trg.galvo_step_response} us, "
+                       f"line return {self.trg.galvo_return_time} us")
 
     @pyqtSlot(int)
     def set_obj_corr_position(self, value_corr: int):
@@ -1311,11 +1314,11 @@ class CommandExecutor(QObject):
 
     def auto_roi(self, vd_mod):
         try:
-            galvo_positions, galvo_ranges, dot_steps, offset, ret = self.ctrl_panel.get_galvo_scan_parameters()
+            galvo_positions, galvo_ranges, dot_steps, offset = self.ctrl_panel.get_galvo_scan_parameters()
             galvo_ranges_l = [2 * galvo_range for galvo_range in galvo_ranges]
             dot_steps_l = [8 * dot_step for dot_step in dot_steps]
             self.trg.update_galvo_scan_parameters(origins=galvo_positions, ranges=galvo_ranges_l, foci=dot_steps_l,
-                                                  offsets=offset, returns=ret)
+                                                  offsets=offset)
             axis_origins, axis_lengths, step_sizes = self.ctrl_panel.get_piezo_scan_parameters()
             return_time = self.ctrl_panel.get_piezo_scan_time()
             self.trg.update_piezo_scan_parameters(axis_lengths, step_sizes, axis_origins, return_time)
