@@ -201,10 +201,10 @@ class TriggerSequence:
                                   start_s=self.galvo_starts, pixel_s=self.dot_steps, pixels_lines=self.galvo_scan_pos,
                                   t_ramp_us=self.galvo_ramp_time, t_flyback_us=self.point_flyback_time,
                                   t_settle_us=self.galvo_step_response)
-        except ValueError:
+        except ValueError as e:
             for attr, value in original_values.items():
                 setattr(self, attr, value)
-            self.logg.info("Galvo scanning parameters reverted to original values.")
+            self.logg.error(f"Galvo scan parameters not accepted ({e}); the previous ones are kept")
             return
 
     def update_piezo_scan_parameters(self, piezo_range=None, piezo_step=None, piezo_position=None, piezo_return_time=None):

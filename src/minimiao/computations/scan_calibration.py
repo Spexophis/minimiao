@@ -179,7 +179,7 @@ class ScanCorrector:
     axis angle and scan nonlinearity corrected). The sample rotation stays.
     A lookup table of the exact (Newton) solution makes it fast for long
     waveforms; beyond the calibrated field the correction continues
-    linearly (field-centre slope), so it stays smooth.
+    linearly with the slope at the nearest edge of the field (smooth).
     """
     N_TABLE = 129
 
@@ -208,6 +208,9 @@ class ScanCorrector:
         self.table = (vx, vy)
         # linear continuation outside the table: d(command)/d(nominal) at the centre
         self.lin = np.linalg.inv(cal.jacobian(*cal.center_v)) * self.scale_um_per_v
+        # ... and at every table point, so that beyond the calibrated field the
+        # correction continues with the slope at the nearest edge (smooth)
+        self.slope = [np.gradient(t, gx, gy) for t in self.table]  # [[dX/dnx, dX/dny], [dY/dnx, dY/dny]]
 
     def nominal_to_um(self, v, axis):
         return self.scale_um_per_v * (np.asarray(v, dtype=float) - self.center[axis])
@@ -229,8 +232,12 @@ class ScanCorrector:
         out_x = map_coordinates(self.table[0], coords, order=1, mode="nearest").reshape(vx.shape)
         out_y = map_coordinates(self.table[1], coords, order=1, mode="nearest").reshape(vx.shape)
         dx, dy = vx - cx, vy - cy
-        out_x = out_x + self.lin[0, 0] * dx + self.lin[0, 1] * dy
-        out_y = out_y + self.lin[1, 0] * dx + self.lin[1, 1] * dy
+        if np.any(dx) or np.any(dy):
+            def at(a):  # slope table at the clamped points
+                return map_coordinates(a, coords, order=1, mode="nearest").reshape(vx.shape)
+            (sxx, sxy), (syx, syy) = self.slope
+            out_x = out_x + at(sxx) * dx + at(sxy) * dy
+            out_y = out_y + at(syx) * dx + at(syy) * dy
         return out_x, out_y
 
     def describe(self):
