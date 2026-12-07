@@ -295,7 +295,6 @@ class CommandExecutor(QObject):
     def reset_galvo_positions(self):
         g_x, g_y = self.ctrl_panel.get_galvo_positions()
         try:
-            g_x, g_y = self.trg.galvo_command(g_x, g_y)
             self.devs.daq.set_galvo_position([float(g_x), float(g_y)], [0, 1])
         except Exception as e:
             self.logg.error(f"Galvo Error: {e}")
@@ -303,7 +302,6 @@ class CommandExecutor(QObject):
     @pyqtSlot(float, float)
     def set_galvo(self, volt_x: float, volt_y: float):
         try:
-            volt_x, volt_y = self.trg.galvo_command(volt_x, volt_y)
             self.devs.daq.set_galvo_position([float(volt_x), float(volt_y)], [0, 1])
         except Exception as e:
             self.logg.error(f"Galvo Error: {e}")

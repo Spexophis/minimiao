@@ -47,8 +47,10 @@ class TriggerSequence:
     # Galvo scan calibration (scan_calibration.ScanCorrector) or None. With it,
     # every galvo waveform is built in nominal volts (an ideal scanner: linear,
     # perpendicular axes, the same um per volt on X and Y) and turned into the
-    # command volts by the calibration just before it is returned; the image
-    # axes are in um.
+    # command volts by the calibration just before it is returned, relative to
+    # the scan centre: the centre (galvo origin, set by the optical alignment)
+    # stays at its exact volts and the scan around it is corrected. The image
+    # axes are then in um from the centre.
     scan_corrector = None
 
     def _set_scan_geometry(self, n_lines, n_pixels, line_pad=0, frame_lead=0, axes=None):
@@ -56,29 +58,22 @@ class TriggerSequence:
         self.scan_line_pad = int(line_pad)
         self.scan_frame_lead = int(frame_lead)
         if axes is None:
-            if self.scan_corrector is not None:
-                cor = self.scan_corrector
-                axes = (cor.nominal_to_um(self.dot_pos[0], 0), cor.nominal_to_um(self.dot_pos[1], 1),
-                        "X Position", "um", "Y Position", "um")
-            else:
-                axes = (self.dot_pos[0], self.dot_pos[1], "X Position", "V", "Y Position", "V")
+            unit = "V" if self.scan_corrector is None else "um"
+            axes = (self._lateral_axis(self.dot_pos[0], 0), self._lateral_axis(self.dot_pos[1], 1),
+                    "X Position", unit, "Y Position", unit)
         self.display_axes = axes
 
     def _lateral_axis(self, volts, axis):
-        """Image axis of a galvo scan direction: volts, or um with the calibration."""
+        """Image axis of a galvo scan direction: volts, or with the calibration
+        um from the scan centre."""
         if self.scan_corrector is None:
             return volts
-        return self.scan_corrector.nominal_to_um(volts, axis)
-
-    def galvo_command(self, vx, vy):
-        """Galvo command volts for nominal volts (X, Y): through the scan
-        calibration when one is in use, else unchanged."""
-        if self.scan_corrector is None:
-            return vx, vy
-        return self.scan_corrector.command(vx, vy)
+        return self.scan_corrector.scale_um_per_v * (np.asarray(volts, dtype=float) - float(self.galvo_origins[axis]))
 
     def _galvo_out(self, seqs):
-        """Galvo waveforms (rows: galvo X, galvo Y) in nominal volts -> command volts."""
+        """Galvo waveforms (rows: galvo X, galvo Y) in nominal volts -> command
+        volts, through the calibration relative to the scan centre (which stays
+        exact)."""
         if self.scan_corrector is None:
             return seqs
         seqs = np.asarray(seqs, dtype=float)
@@ -93,7 +88,10 @@ class TriggerSequence:
             self.logg.warning("Scan leaves the calibrated field "
                               f"(X {cor.lo[0]:.3f} .. {cor.hi[0]:.3f} V, Y {cor.lo[1]:.3f} .. {cor.hi[1]:.3f} V): "
                               "outside it only the field-centre scale and axis angle are corrected")
+        ox, oy = (float(o) for o in self.galvo_origins)
+        cx, cy = cor.command(ox, oy)
         vx, vy = cor.command(seqs[0], seqs[1])
+        vx, vy = vx - float(cx) + ox, vy - float(cy) + oy
         v_max = float(self.galvo.gs.max_command_voltage_v)
         if max(np.max(np.abs(vx)), np.max(np.abs(vy))) > v_max:
             raise ValueError(f"Calibrated galvo commands exceed +-{v_max:g} V; reduce the scan range")

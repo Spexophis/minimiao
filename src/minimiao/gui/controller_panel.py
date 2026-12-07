@@ -366,9 +366,10 @@ class ControlPanel(QWidget):
             lambda: self.save_digital_timing_preset("acquisition"))
 
     # ------------------------------------------------------------------
-    # Galvo parameter units. Without a scan calibration the galvo boxes are in
-    # volts. With one they show um: 1 (nominal) V = scale um on both axes,
-    # origins relative to the calibration's field centre (as the image axes).
+    # Galvo parameter units. The centre (galvo origin, from the optical
+    # alignment) is always in volts. Without a scan calibration the other
+    # galvo boxes are in volts too; with one they show um: 1 (nominal) V =
+    # scale um on both axes.
     # Everything leaving the panel (signals, getters, presets, saved values)
     # stays in volts.
     # ------------------------------------------------------------------
@@ -396,19 +397,17 @@ class ControlPanel(QWidget):
         exact = self._galvo_exact.get(id(box)) if hasattr(self, "_galvo_exact") else None
         if exact is not None and abs(self._shown(box, exact) - v) <= 0.51 * 10.0 ** (-box.decimals()):
             return exact
-        if self._galvo_um is None:
-            return v
         kind, axis = self._galvo_kind(box)
-        scale, c = self._galvo_um[0], self._galvo_um[1 + axis]
-        return v / scale + (c if kind == "pos" else 0.0)
+        if self._galvo_um is None or kind == "pos":
+            return v  # the centre (galvo origin) is always in volts
+        return v / self._galvo_um[0]
 
     def _shown(self, box, volts):
         """Displayed value of a galvo box for ``volts``."""
-        if self._galvo_um is None:
-            return volts
         kind, axis = self._galvo_kind(box)
-        scale, c = self._galvo_um[0], self._galvo_um[1 + axis]
-        return (volts - (c if kind == "pos" else 0.0)) * scale
+        if self._galvo_um is None or kind == "pos":
+            return volts
+        return volts * self._galvo_um[0]
 
     def _set_volts(self, box, volts):
         if not hasattr(self, "_galvo_exact"):
@@ -427,22 +426,19 @@ class ControlPanel(QWidget):
         v_max = 10.0
         for (b, kind, axis), v in zip(boxes, volts):
             b.blockSignals(True)
-            if self._galvo_um is None:
+            if self._galvo_um is None or kind == "pos":
                 b.setDecimals(5)
                 b.setSingleStep(0.0001)
                 b.setRange(-v_max, v_max)
             else:
-                scale, c = self._galvo_um[0], self._galvo_um[1 + axis]
-                lo, hi = (-v_max - c) * scale, (v_max - c) * scale
-                if kind == "len":
-                    lo, hi = -v_max * scale, v_max * scale
+                scale = self._galvo_um[0]
                 b.setDecimals(4)
                 b.setSingleStep(0.01)
-                b.setRange(lo, hi)
+                b.setRange(-v_max * scale, v_max * scale)
             self._set_volts(b, v)
             b.blockSignals(False)
         unit = "V" if self._galvo_um is None else "um"
-        self.QLabel_galvo_origin.setText(f"Center / {unit}")
+        self.QLabel_galvo_origin.setText("Center / V")
         self.QLabel_galvo_range.setText(f"Size / {unit}")
         self.QLabel_galvo_step.setText(f"Pixel / {unit}")
         self.QLabel_galvo_offset.setText(f"Offset / {unit}")
@@ -461,9 +457,10 @@ class ControlPanel(QWidget):
 
     def _set_galvo_tooltips(self):
         tips = {
-            self.QLabel_galvo_origin: "Galvo position: the galvos go here at once when no scan runs, and every "
-                                      "scan is centred here. With the scan calibration in um, relative to the "
-                                      "calibration's field centre (as the image axes).",
+            self.QLabel_galvo_origin: "Galvo position from the optical alignment, always in volts: the galvos go "
+                                      "here at once when no scan runs, and every scan is centred here (the "
+                                      "calibration shapes the scan around it, never moves it). Image axes in um "
+                                      "start from it.",
             self.QLabel_galvo_range: "Size of the scan field.",
             self.QLabel_galvo_step: "Pixel size. Confocal: distance the spot moves per DAQ sample; "
                                     "RESOLFT: galvo step between pixels.",
