@@ -19,6 +19,7 @@ class ControlPanel(QWidget):
     Signal_scan_calibration_use = pyqtSignal(bool)
     Signal_stand_z_move = pyqtSignal(int)
     Signal_obj_corr_move = pyqtSignal(int)
+    Signal_corr_calibrate = pyqtSignal(int, int, str)  # collar range from, to; detector
     Signal_piezo_move = pyqtSignal(str, float)
     Signal_set_laser = pyqtSignal(list, bool, float)
     Signal_pmt_enable = pyqtSignal(bool, float, float, float)  # on, gain %, bandwidth Hz, offset V
@@ -70,6 +71,13 @@ class ControlPanel(QWidget):
         self.QSpinBox_obj_corr = cw.SpinBoxWidget(0, 10000, 1, 4650)
         self.QLCDNumber_obj_corr = cw.LCDNumberWidget(0, 5)
         self.QPushButton_obj_corr = cw.PushButtonWidget("Set Obj Corr")
+        self.QSpinBox_corr_from = cw.SpinBoxWidget(0, 10000, 10, 2000)
+        self.QSpinBox_corr_to = cw.SpinBoxWidget(0, 10000, 10, 8000)
+        self.QPushButton_corr_calibrate = cw.PushButtonWidget("Calib Corr")
+        self.QPushButton_corr_calibrate.setToolTip(
+            "Correction collar calibration with sub-resolution beads: a confocal z stack (piezo Origin / Range / "
+            "Step, current galvo field, Calib Detector) at each collar position from Corr Range, coarse to fine; "
+            "the collar ends at the position with the brightest beads.")
 
         self.QDoubleSpinBox_stage_z = cw.DoubleSpinBoxWidget(0, 100, 0.04, 2, 20.00)
         self.QLCDNumber_stage_z = cw.LCDNumberWidget(20.00, 4)
@@ -104,6 +112,10 @@ class ControlPanel(QWidget):
         piezo_scroll_layout.addWidget(self.QSpinBox_obj_corr, 14, 0)
         piezo_scroll_layout.addWidget(self.QLCDNumber_obj_corr, 14, 1)
         piezo_scroll_layout.addWidget(self.QPushButton_obj_corr, 14, 2)
+        piezo_scroll_layout.addWidget(cw.LabelWidget(str('Corr Range')), 15, 0)
+        piezo_scroll_layout.addWidget(self.QSpinBox_corr_from, 16, 0)
+        piezo_scroll_layout.addWidget(self.QSpinBox_corr_to, 16, 1)
+        piezo_scroll_layout.addWidget(self.QPushButton_corr_calibrate, 16, 2)
 
         self.QSpinBox_galvo_frequency = cw.SpinBoxWidget(0, 300, 1, 100)
         self.QLCDNumber_galvo_frequency = cw.LCDNumberWidget(0, 3)
@@ -316,6 +328,7 @@ class ControlPanel(QWidget):
         self.QComboBox_pmt_mode.currentIndexChanged.connect(self.update_scan_summary)
         self.QPushButton_stand_z.clicked.connect(self.set_stand_z)
         self.QPushButton_obj_corr.clicked.connect(self.set_obj_corr)
+        self.QPushButton_corr_calibrate.clicked.connect(self.calibrate_corr)
         self.QDoubleSpinBox_stage_z.valueChanged.connect(self.set_piezo_z)
         self.QPushButton_laser_488_0.clicked.connect(self.set_laser_488_0)
         self.QPushButton_laser_488_1.clicked.connect(self.set_laser_488_1)
@@ -541,6 +554,11 @@ class ControlPanel(QWidget):
     def set_obj_corr(self):
         pos_corr = self.QSpinBox_obj_corr.value()
         self.Signal_obj_corr_move.emit(pos_corr)
+
+    @pyqtSlot()
+    def calibrate_corr(self):
+        self.Signal_corr_calibrate.emit(self.QSpinBox_corr_from.value(), self.QSpinBox_corr_to.value(),
+                                        self.QComboBox_cal_detector.currentText())
 
     def display_obj_corr_position(self, pos):
         self.QLCDNumber_obj_corr.display(pos)

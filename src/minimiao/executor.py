@@ -13,7 +13,7 @@ import tifffile as tf
 from PyQt6.QtCore import QObject, QThread, pyqtSlot, pyqtSignal, QTimer
 
 from . import run_threads, logger
-from .computations import scan_calibration
+from .computations import correction_collar, scan_calibration
 from .utilities import image_processor as ipr
 
 
@@ -28,6 +28,7 @@ class CommandExecutor(QObject):
     sig_piezo_z = pyqtSignal(float)
     sig_galvo_units = pyqtSignal(object)  # (um per V, centre X, centre Y) or None
     sig_cal_status = pyqtSignal(str)
+    sig_corr_pos = pyqtSignal(int)
 
     def __init__(self, dev, cwd, cmp, path, config, logg=None, cf=None):
         super().__init__()
@@ -61,6 +62,8 @@ class CommandExecutor(QObject):
         # Stand
         self.ctrl_panel.Signal_stand_z_move.connect(self.set_stand_z_position)
         self.ctrl_panel.Signal_obj_corr_move.connect(self.set_obj_corr_position)
+        self.ctrl_panel.Signal_corr_calibrate.connect(self.calibrate_collar)
+        self.sig_corr_pos.connect(self.ctrl_panel.display_obj_corr_position)
         # Piezo
         self.ctrl_panel.Signal_piezo_move.connect(self.set_piezo_positions)
         # Lasers
@@ -1138,6 +1141,114 @@ class CommandExecutor(QObject):
             self.logg.info("Point scanning image acquired")
         except Exception as e:
             self.logg.error(f"Error stopping point scanning: {e}")
+
+    # ------------------------------------------------------------------
+    # Objective correction collar calibration (sub-resolution beads)
+    # ------------------------------------------------------------------
+    collar_settle_s = 0.3  # wait after each collar move
+
+    @pyqtSlot(int, int, str)
+    def calibrate_collar(self, lo: int, hi: int, detector: str):
+        """Find the correction collar position with the brightest beads: a confocal
+        z stack (piezo Origin / Range / Step, current galvo field) of sub-resolution
+        beads at each collar position, coarse to fine (correction_collar)."""
+        if self.devs.daq.busy():
+            self.logg.error("Collar calibration: stop the live view first")
+            return
+        if getattr(self.devs, "dmi", None) is None:
+            self.logg.error("Collar calibration: no microscope stand (correction collar motor)")
+            return
+        if detector == "PMT" and self.ctrl_panel.get_pmt_mode() == "None":
+            self.logg.error("Collar calibration: the PMT is not used (Detectors: PMT is None)")
+            return
+        self._collar_args = (int(lo), int(hi), detector)
+        self._start_acquisition("Correction Collar Calibration", self._collar_task, 1, "collar_calibration")
+
+    def _move_collar(self, pos):
+        dmi = self.devs.dmi
+        dmi.mov_corr(int(pos))
+        time.sleep(self.collar_settle_s)
+        self.sig_corr_pos.emit(int(dmi.current_corr))
+
+    def _collar_task(self):
+        lo, hi, det = self._collar_args
+        prefix = os.path.join(self.path, time.strftime("%H%M%S") + "_collar_calibration")
+        dmi = self.devs.dmi
+        conv = self.trg.piezo_conv_factor
+        try:
+            if not dmi.wait_for_corr_init(timeout=60):
+                raise RuntimeError("the correction collar motor is not initialised")
+            lo, hi = max(lo, int(dmi.corr_min)), min(hi, int(dmi.corr_max))
+            search = correction_collar.CollarSearch(lo, hi)
+            volts, origin_v = self._piezo_stack_planes()
+        except Exception as e:
+            self.logg.error(f"Collar calibration not started: {e}")
+            return
+        offsets = volts - volts.mean()  # the z stack, centred on the expected focus at each collar position
+        corr0 = int(dmi.current_corr)
+        slot = self.CAL_DETECTOR_SLOT[det]
+        try:
+            self.prepare_point_scan(prefix)
+        except Exception as e:
+            self.logg.error(f"Collar calibration: error preparing the point scan: {e}")
+            self.finish_point_scan_3d()
+            return
+        x_axis, y_axis, x_name, x_unit, _, _ = self.trg.display_axes
+        unit = x_unit if x_unit == "um" else f"{x_unit} (no scan calibration)"
+        self.logg.info(f"Collar calibration: collar {lo} .. {hi}, {volts.size} planes per stack, {det} image")
+        best = None
+        k = 0
+        try:
+            while (pos := search.next_position()) is not None:
+                self._move_collar(pos)
+                z_pred = search.predict_focus(pos)
+                zc = float(volts.mean()) if z_pred is None else z_pred / conv
+                planes = np.clip(zc + offsets, 0.0, 10.0)
+                data, _ = self.img_stack_iteration(planes)
+                stack = data[slot]
+                res = correction_collar.analyze_bead_stack(stack, planes * conv, x_axis, y_axis)
+                search.report(pos, res)
+                tf.imwrite(f"{prefix}_{k:02d}_collar{pos}.tif", stack.astype(np.float32), photometric="minisblack")
+                k += 1
+                self.logg.info(f"Collar {pos}: {res['n_beads']} beads, peak {res['peak']:.4g}, "
+                               f"asymmetry {res['asymmetry']:+.3f}, FWHM lateral {res['fwhm_x_um']:.3f} / "
+                               f"{res['fwhm_y_um']:.3f}, axial {res['fwhm_z_um']:.3f} {unit}, "
+                               f"focus {res['z_best_um']:.3f} um")
+            best = search.best
+            hist = search.history
+            np.savez(prefix + ".npz", position=[r["position"] for r in hist], round=[r["round"] for r in hist],
+                     reference=[r["reference"] for r in hist], peak=[r["peak"] for r in hist],
+                     peak_raw=[r["peak_raw"] for r in hist], asymmetry=[r["asymmetry"] for r in hist],
+                     fwhm_x=[r["fwhm_x_um"] for r in hist], fwhm_y=[r["fwhm_y_um"] for r in hist],
+                     fwhm_z=[r["fwhm_z_um"] for r in hist], z_best_um=[r["z_best_um"] for r in hist],
+                     n_beads=[r["n_beads"] for r in hist], best=-1 if best is None else best,
+                     collar_start=corr0, detector=det, lateral_unit=unit)
+            try:
+                correction_collar.plot_collar_search(search, prefix + ".png", f"Correction collar calibration ({det})")
+            except Exception as e:
+                self.logg.error(f"Collar calibration: plot not written: {e}")
+        except Exception as e:
+            self.logg.error(f"Collar calibration: {e}")
+        finally:
+            try:
+                if best is not None:
+                    self._move_collar(best)
+                    z_best = search.predict_focus(best)
+                    sym = search.asymmetry_zero()
+                    self.logg.info(f"Correction collar: best {best} (brightest beads"
+                                   + (f"; axial PSF symmetric at {sym}" if sym is not None else "") + "); focus there "
+                                   + (f"{z_best:.2f} um (piezo)" if z_best is not None else "unknown")
+                                   + f". Started at {corr0}. Results: {prefix}.png / .npz")
+                else:
+                    self._move_collar(corr0)
+                    self.logg.error(f"Collar calibration: no result (no beads measured); collar back to {corr0}")
+            except Exception as e:
+                self.logg.error(f"Collar calibration: collar move: {e}")
+            try:
+                self._move_piezo_and_wait(origin_v)
+            except Exception as e:
+                self.logg.error(f"Piezo Error returning to the origin: {e}")
+            self.finish_point_scan_3d()
 
     def run_point_scan_3d(self, n: int):
         self._start_acquisition("Point Scanning 3D Acquisition", self.point_scan_3d, n, "point_scan_3d")
