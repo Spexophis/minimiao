@@ -19,6 +19,10 @@ class CommandExecutor(QObject):
     sig_plt = pyqtSignal(list, list)
     psv = pyqtSignal(str)
     sig_acq_live = pyqtSignal(object, object, object)
+    # GUI updates requested from worker threads (run on the GUI thread)
+    sig_set_plots = pyqtSignal(str)
+    sig_task_text = pyqtSignal(str)
+    sig_dm_cmd_added = pyqtSignal(int)
 
     def __init__(self, dev, cwd, cmp, path, config, logg=None, cf=None):
         super().__init__()
@@ -61,6 +65,9 @@ class CommandExecutor(QObject):
         self.ctrl_panel.Signal_data_acquire.connect(self.data_acquisition)
         self.psv.connect(self.save_scan)
         self.sig_acq_live.connect(self.update_acquisition_live_view)
+        self.sig_set_plots.connect(self._set_plots)
+        self.sig_task_text.connect(self._show_task_text)
+        self.sig_dm_cmd_added.connect(self._select_new_dm_cmd)
         self.sig_plt.connect(self.plot_curve)
         # Deformable Mirror
         self.ao_panel.Signal_set_zernike.connect(self.set_zernike)
@@ -384,6 +391,25 @@ class CommandExecutor(QObject):
         self.task_worker.error.connect(self._task_error)
         self.task_worker.finished.connect(self.task_finish)
         self.task_worker.start()
+
+    # --- GUI updates for worker threads: Qt widgets may only be touched on the GUI thread
+    @pyqtSlot(str)
+    def _set_plots(self, pmt_mode: str):
+        self.viewer.set_plots(pmt_mode)
+
+    @pyqtSlot(str)
+    def _show_task_text(self, text: str):
+        label = getattr(self.vw, "dialog_text", None)
+        if label is not None:
+            label.setText(text)
+
+    @pyqtSlot(int)
+    def _select_new_dm_cmd(self, i: int):
+        """Add DM command ``i`` to the command list in the AO panel and select it."""
+        combo = self.ao_panel.QComboBox_cmd
+        while combo.count() <= i:
+            self.ao_panel.update_cmd_index(wst=False)
+        combo.setCurrentIndex(i)
 
     @pyqtSlot(tuple)
     def _task_error(self, err):
@@ -1012,7 +1038,7 @@ class CommandExecutor(QObject):
         self.lasers = self.ctrl_panel.get_lasers()
         self.set_lasers(self.lasers)
         self.update_trigger_parameters()
-        self.viewer.set_plots(self.ctrl_panel.get_pmt_mode())
+        self.sig_set_plots.emit(self.ctrl_panel.get_pmt_mode())
         if md == "RESOLFT Scan":
             dtr, gtr, dch, gch, pos, gts, pdw = self.trg.generate_resolft_scan_2d(self.lasers)
         elif md == "Point Scan":
@@ -1044,14 +1070,23 @@ class CommandExecutor(QObject):
         self.devs.daq.pause_photon_count()
         self.devs.daq.stop_triggers(_close=False)
 
-    def sensorless_iterations(self):
+    def _sensorless_settings(self):
+        """Read the sensorless AO settings from the panels (call on the GUI thread)."""
+        src, mf, err = self.ao_panel.get_sensorless_parameters()
+        return {"mth": self.ctrl_panel.get_live_mode(), "src": src, "mf": mf, "err": err,
+                "iteration": self.ao_panel.get_sensorless_iteration(),
+                "md": self.ao_panel.get_img_wfs_method(),
+                "pmt_enabled": self.ctrl_panel.pmt_enabled()}
+
+    def sensorless_iterations(self, settings=None):
+        settings = settings or self._sensorless_settings()
         try:
-            mth = self.ctrl_panel.get_live_mode()
-            src, mf, err = self.ao_panel.get_sensorless_parameters()
+            mth = settings["mth"]
+            src, mf, err = settings["src"], settings["mf"], settings["err"]
             if src == 0:
                 im = 'APD_'
             elif src == 1:
-                if not self.ctrl_panel.pmt_enabled():
+                if not settings["pmt_enabled"]:
                     raise Exception("Sensorless image source is PMT but the PMT is set to None")
                 im = 'PMT_'
             else:
@@ -1061,7 +1096,7 @@ class CommandExecutor(QObject):
             os.makedirs(new_folder, exist_ok=True)
             self.logg.info(f'Directory {new_folder} has been created successfully.')
         except Exception as e:
-            self.logg.error(f'Error creating directory for sensorless iteration: {e}')
+            self.logg.error(f'Sensorless AO setup error: {e}')
             return
         try:
             self.prepare_sensorless_iteration(mth)
@@ -1070,8 +1105,8 @@ class CommandExecutor(QObject):
             self.stop_video()  # lasers off, DAQ tasks released
             return
         try:
-            mode_start, mode_stop, amp_start, amp_step, amp_step_number = self.ao_panel.get_sensorless_iteration()
-            md = self.ao_panel.get_img_wfs_method()
+            mode_start, mode_stop, amp_start, amp_step, amp_step_number = settings["iteration"]
+            md = settings["md"]
             amprange = [amp_start + step_number * amp_step for step_number in range(amp_step_number)]
             results = [('Mode', 'Amp', 'Metric')]
             za = []
@@ -1104,7 +1139,7 @@ class CommandExecutor(QObject):
                 img = np.array(self.rec.live_rec[src])
                 tf.imwrite(str(fn), img)
             for mode in range(mode_start, mode_stop + 1):
-                self.vw.dialog_text.setText(f"Zernike mode #{mode}")
+                self.sig_task_text.emit(f"Zernike mode #{mode}")
                 labels = ["zm%0.2d_amp%.4f" % (mode, amp) for amp in amprange]
                 cmds = [self.devs.dfm.cmd_add(self.devs.dfm.get_zernike_cmd(mode, amp, method=md), cmd) for amp in
                         amprange]
@@ -1149,9 +1184,9 @@ class CommandExecutor(QObject):
             img = np.array(self.rec.live_rec[src]).astype(np.float32)
             tf.imwrite(str(fn), img)
             self.devs.dfm.dm_cmd.append(cmd)
-            self.ao_panel.update_cmd_index()
-            i = int(self.ao_panel.get_cmd_index())
+            i = len(self.devs.dfm.dm_cmd) - 1
             self.devs.dfm.current_cmd = i
+            self.sig_dm_cmd_added.emit(i)
             self.devs.dfm.write_cmd(new_folder, '_')
             self.devs.dfm.save_sensorless_results(os.path.join(str(new_folder), 'results.xlsx'), za, mv, zp)
         except Exception as e:
@@ -1162,5 +1197,6 @@ class CommandExecutor(QObject):
 
     @pyqtSlot()
     def run_sensorless_iteration(self):
+        settings = self._sensorless_settings()
         self.vw.get_dialog(txt="Sensorless Iteration")
-        self.run_task(task=self.sensorless_iterations)
+        self.run_task(task=lambda: self.sensorless_iterations(settings))
