@@ -26,6 +26,7 @@ class CommandExecutor(QObject):
     sig_task_text = pyqtSignal(str)
     sig_dm_cmd_added = pyqtSignal(int)
     sig_piezo_z = pyqtSignal(float)
+    sig_galvo_units = pyqtSignal(object)  # (um per V, centre X, centre Y) or None
 
     def __init__(self, dev, cwd, cmp, path, config, logg=None, cf=None):
         super().__init__()
@@ -54,6 +55,7 @@ class CommandExecutor(QObject):
         self.ctrl_panel.Signal_galvo_set.connect(self.set_galvo)
         self.ctrl_panel.Signal_scan_calibrate.connect(self.calibrate_scan)
         self.ctrl_panel.Signal_scan_calibration_use.connect(self.use_scan_calibration)
+        self.sig_galvo_units.connect(self.ctrl_panel.set_galvo_units)
         # Stand
         self.ctrl_panel.Signal_stand_z_move.connect(self.set_stand_z_position)
         self.ctrl_panel.Signal_obj_corr_move.connect(self.set_obj_corr_position)
@@ -135,9 +137,12 @@ class CommandExecutor(QObject):
         cor = getattr(self, "scan_corrector", None)
         if on and cor is None:
             self.trg.scan_corrector = None
+            self.sig_galvo_units.emit(None)
             self.logg.info("Scan calibration: none loaded, scans in raw galvo volts")
             return
         self.trg.scan_corrector = cor if on else None
+        # galvo parameters shown in um with the calibration (GUI thread, via the signal)
+        self.sig_galvo_units.emit((cor.scale_um_per_v, cor.center[0], cor.center[1]) if on else None)
         if on:
             self.logg.info(f"Scan calibration in use: {cor.describe()}")
         else:

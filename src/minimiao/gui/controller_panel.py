@@ -130,16 +130,20 @@ class ControlPanel(QWidget):
         galvo_scroll_layout.addWidget(cw.LabelWidget(str('Galvo Scanner')), 0, 0)
         galvo_scroll_layout.addWidget(cw.LabelWidget(str('Axis - X')), 0, 1)
         galvo_scroll_layout.addWidget(cw.LabelWidget(str('Axis - Y')), 0, 2)
-        galvo_scroll_layout.addWidget(cw.LabelWidget(str('Origin / v')), 1, 0)
+        self.QLabel_galvo_origin = cw.LabelWidget(str('Origin / V'))
+        self.QLabel_galvo_range = cw.LabelWidget(str('Scan Range / V'))
+        self.QLabel_galvo_step = cw.LabelWidget(str('Focal Step / V'))
+        self.QLabel_galvo_offset = cw.LabelWidget(str('Offset / V'))
+        galvo_scroll_layout.addWidget(self.QLabel_galvo_origin, 1, 0)
         galvo_scroll_layout.addWidget(self.QDoubleSpinBox_galvo_x, 1, 1)
         galvo_scroll_layout.addWidget(self.QDoubleSpinBox_galvo_y, 1, 2)
-        galvo_scroll_layout.addWidget(cw.LabelWidget(str('Scan Range / V')), 2, 0)
+        galvo_scroll_layout.addWidget(self.QLabel_galvo_range, 2, 0)
         galvo_scroll_layout.addWidget(self.QDoubleSpinBox_galvo_range_x, 2, 1)
         galvo_scroll_layout.addWidget(self.QDoubleSpinBox_galvo_range_y, 2, 2)
-        galvo_scroll_layout.addWidget(cw.LabelWidget(str('Focal Step / V')), 3, 0)
+        galvo_scroll_layout.addWidget(self.QLabel_galvo_step, 3, 0)
         galvo_scroll_layout.addWidget(self.QDoubleSpinBox_dot_step_x, 3, 1)
         galvo_scroll_layout.addWidget(self.QDoubleSpinBox_dot_step_y, 3, 2)
-        galvo_scroll_layout.addWidget(cw.LabelWidget(str('Offset / V')), 4, 0)
+        galvo_scroll_layout.addWidget(self.QLabel_galvo_offset, 4, 0)
         galvo_scroll_layout.addWidget(self.QDoubleSpinBox_galvo_offset_x, 4, 1)
         galvo_scroll_layout.addWidget(self.QDoubleSpinBox_galvo_offset_y, 4, 2)
         galvo_scroll_layout.addWidget(cw.LabelWidget(str('Galvo Ramp / us')), 5, 0)
@@ -337,27 +341,109 @@ class ControlPanel(QWidget):
         self.QPushButton_save_acquisition_timing_presets.clicked.connect(
             lambda: self.save_digital_timing_preset("acquisition"))
 
+    # ------------------------------------------------------------------
+    # Galvo parameter units. Without a scan calibration the galvo boxes are in
+    # volts. With one they show um: 1 (nominal) V = scale um on both axes,
+    # origins relative to the calibration's field centre (as the image axes).
+    # Everything leaving the panel (signals, getters, presets, saved values)
+    # stays in volts.
+    # ------------------------------------------------------------------
+    _galvo_um = None  # (um per V, centre X V, centre Y V) while the boxes show um
+
+    def _galvo_boxes(self):
+        """(box, kind, axis): kind "pos" (origin) or "len" (range, step, offset)."""
+        return [(self.QDoubleSpinBox_galvo_x, "pos", 0), (self.QDoubleSpinBox_galvo_y, "pos", 1),
+                (self.QDoubleSpinBox_galvo_range_x, "len", 0), (self.QDoubleSpinBox_galvo_range_y, "len", 1),
+                (self.QDoubleSpinBox_dot_step_x, "len", 0), (self.QDoubleSpinBox_dot_step_y, "len", 1),
+                (self.QDoubleSpinBox_galvo_offset_x, "len", 0), (self.QDoubleSpinBox_galvo_offset_y, "len", 1)]
+
+    def _galvo_kind(self, box):
+        for b, kind, axis in self._galvo_boxes():
+            if b is box:
+                return kind, axis
+        raise KeyError(box)
+
+    def _volts(self, box, value=None):
+        """Value of a galvo box in volts (``value``: a displayed value instead).
+        A box still showing the value it was set to returns the exact volts
+        behind it, so that switching units does not round them (it would
+        change the pixel count of a scan)."""
+        v = box.value() if value is None else value
+        exact = self._galvo_exact.get(id(box)) if hasattr(self, "_galvo_exact") else None
+        if exact is not None and abs(self._shown(box, exact) - v) <= 0.51 * 10.0 ** (-box.decimals()):
+            return exact
+        if self._galvo_um is None:
+            return v
+        kind, axis = self._galvo_kind(box)
+        scale, c = self._galvo_um[0], self._galvo_um[1 + axis]
+        return v / scale + (c if kind == "pos" else 0.0)
+
+    def _shown(self, box, volts):
+        """Displayed value of a galvo box for ``volts``."""
+        if self._galvo_um is None:
+            return volts
+        kind, axis = self._galvo_kind(box)
+        scale, c = self._galvo_um[0], self._galvo_um[1 + axis]
+        return (volts - (c if kind == "pos" else 0.0)) * scale
+
+    def _set_volts(self, box, volts):
+        if not hasattr(self, "_galvo_exact"):
+            self._galvo_exact = {}
+        self._galvo_exact[id(box)] = float(volts)
+        box.setValue(self._shown(box, volts))
+
+    @pyqtSlot(object)
+    def set_galvo_units(self, um):
+        """Show the galvo parameters in um (``um`` = (um per V, centre X V,
+        centre Y V) of the scan calibration) or in volts (``um`` None). The
+        values keep their meaning; the galvos do not move."""
+        boxes = self._galvo_boxes()
+        volts = [self._volts(b) for b, _, _ in boxes]
+        self._galvo_um = None if um is None else tuple(float(u) for u in um)
+        v_max = 10.0
+        for (b, kind, axis), v in zip(boxes, volts):
+            b.blockSignals(True)
+            if self._galvo_um is None:
+                b.setDecimals(5)
+                b.setSingleStep(0.0001)
+                b.setRange(-v_max, v_max)
+            else:
+                scale, c = self._galvo_um[0], self._galvo_um[1 + axis]
+                lo, hi = (-v_max - c) * scale, (v_max - c) * scale
+                if kind == "len":
+                    lo, hi = -v_max * scale, v_max * scale
+                b.setDecimals(4)
+                b.setSingleStep(0.01)
+                b.setRange(lo, hi)
+            self._set_volts(b, v)
+            b.blockSignals(False)
+        unit = "V" if self._galvo_um is None else "um"
+        self.QLabel_galvo_origin.setText(f"Origin / {unit}")
+        self.QLabel_galvo_range.setText(f"Scan Range / {unit}")
+        self.QLabel_galvo_step.setText(f"Focal Step / {unit}")
+        self.QLabel_galvo_offset.setText(f"Offset / {unit}")
+
     @pyqtSlot(float)
     def set_galvo_x(self, value: float):
-        vy = self.QDoubleSpinBox_galvo_y.value()
-        self.Signal_galvo_set.emit(value, vy)
+        self.Signal_galvo_set.emit(self._volts(self.QDoubleSpinBox_galvo_x, value),
+                                   self._volts(self.QDoubleSpinBox_galvo_y))
 
     @pyqtSlot(float)
     def set_galvo_y(self, value: float):
-        vx = self.QDoubleSpinBox_galvo_x.value()
-        self.Signal_galvo_set.emit(vx, value)
+        self.Signal_galvo_set.emit(self._volts(self.QDoubleSpinBox_galvo_x),
+                                   self._volts(self.QDoubleSpinBox_galvo_y, value))
 
     def get_galvo_positions(self):
-        return [self.QDoubleSpinBox_galvo_x.value(), self.QDoubleSpinBox_galvo_y.value()]
+        return [self._volts(self.QDoubleSpinBox_galvo_x), self._volts(self.QDoubleSpinBox_galvo_y)]
 
     def get_galvo_fast_axis(self):
         return self.QSpinBox_galvo_fast_axis.value()
 
     def get_galvo_scan_parameters(self):
-        galvo_positions = [self.QDoubleSpinBox_galvo_x.value(), self.QDoubleSpinBox_galvo_y.value()]
-        galvo_ranges = [self.QDoubleSpinBox_galvo_range_x.value(), self.QDoubleSpinBox_galvo_range_y.value()]
-        dot_steps = [self.QDoubleSpinBox_dot_step_x.value(), self.QDoubleSpinBox_dot_step_y.value()]
-        offsets = [self.QDoubleSpinBox_galvo_offset_x.value(), self.QDoubleSpinBox_galvo_offset_y.value()]
+        galvo_positions = self.get_galvo_positions()
+        galvo_ranges = [self._volts(self.QDoubleSpinBox_galvo_range_x), self._volts(self.QDoubleSpinBox_galvo_range_y)]
+        dot_steps = [self._volts(self.QDoubleSpinBox_dot_step_x), self._volts(self.QDoubleSpinBox_dot_step_y)]
+        offsets = [self._volts(self.QDoubleSpinBox_galvo_offset_x), self._volts(self.QDoubleSpinBox_galvo_offset_y)]
         returns = [self.QSpinBox_galvo_ramp_time.value(),
                    self.QSpinBox_galvo_return_time.value(),
                    self.QSpinBox_galvo_step_response.value()]
@@ -531,12 +617,12 @@ class ControlPanel(QWidget):
         if not set_name:
             return
         self.galvo_scan_presets[set_name] = {
-            "QDoubleSpinBox_galvo_range_x": self.QDoubleSpinBox_galvo_range_x.value(),
-            "QDoubleSpinBox_galvo_range_y": self.QDoubleSpinBox_galvo_range_y.value(),
-            "QDoubleSpinBox_dot_step_x": self.QDoubleSpinBox_dot_step_x.value(),
-            "QDoubleSpinBox_dot_step_y": self.QDoubleSpinBox_dot_step_y.value(),
-            "QDoubleSpinBox_galvo_offset_x": self.QDoubleSpinBox_galvo_offset_x.value(),
-            "QDoubleSpinBox_galvo_offset_y": self.QDoubleSpinBox_galvo_offset_y.value(),
+            "QDoubleSpinBox_galvo_range_x": self._volts(self.QDoubleSpinBox_galvo_range_x),
+            "QDoubleSpinBox_galvo_range_y": self._volts(self.QDoubleSpinBox_galvo_range_y),
+            "QDoubleSpinBox_dot_step_x": self._volts(self.QDoubleSpinBox_dot_step_x),
+            "QDoubleSpinBox_dot_step_y": self._volts(self.QDoubleSpinBox_dot_step_y),
+            "QDoubleSpinBox_galvo_offset_x": self._volts(self.QDoubleSpinBox_galvo_offset_x),
+            "QDoubleSpinBox_galvo_offset_y": self._volts(self.QDoubleSpinBox_galvo_offset_y),
             "QSpinBox_galvo_ramp_time": self.QSpinBox_galvo_ramp_time.value(),
             "QSpinBox_galvo_return_time": self.QSpinBox_galvo_return_time.value(),
             "QSpinBox_galvo_step_response": self.QSpinBox_galvo_step_response.value()
@@ -547,12 +633,12 @@ class ControlPanel(QWidget):
     @pyqtSlot(str)
     def load_selected_preset(self, set_name: str):
         values = self.galvo_scan_presets.get(set_name, {})
-        self.QDoubleSpinBox_galvo_range_x.setValue(values.get("QDoubleSpinBox_galvo_range_x", 0))
-        self.QDoubleSpinBox_galvo_range_y.setValue(values.get("QDoubleSpinBox_galvo_range_y", 0))
-        self.QDoubleSpinBox_dot_step_x.setValue(values.get("QDoubleSpinBox_dot_step_x", 0))
-        self.QDoubleSpinBox_dot_step_y.setValue(values.get("QDoubleSpinBox_dot_step_y", 0))
-        self.QDoubleSpinBox_galvo_offset_x.setValue(values.get("QDoubleSpinBox_galvo_offset_x", 0))
-        self.QDoubleSpinBox_galvo_offset_y.setValue(values.get("QDoubleSpinBox_galvo_offset_y", 0))
+        self._set_volts(self.QDoubleSpinBox_galvo_range_x, values.get("QDoubleSpinBox_galvo_range_x", 0))
+        self._set_volts(self.QDoubleSpinBox_galvo_range_y, values.get("QDoubleSpinBox_galvo_range_y", 0))
+        self._set_volts(self.QDoubleSpinBox_dot_step_x, values.get("QDoubleSpinBox_dot_step_x", 0))
+        self._set_volts(self.QDoubleSpinBox_dot_step_y, values.get("QDoubleSpinBox_dot_step_y", 0))
+        self._set_volts(self.QDoubleSpinBox_galvo_offset_x, values.get("QDoubleSpinBox_galvo_offset_x", 0))
+        self._set_volts(self.QDoubleSpinBox_galvo_offset_y, values.get("QDoubleSpinBox_galvo_offset_y", 0))
         self.QSpinBox_galvo_ramp_time.setValue(values.get("QSpinBox_galvo_ramp_time", 0))
         self.QSpinBox_galvo_return_time.setValue(values.get("QSpinBox_galvo_return_time", 0))
         self.QSpinBox_galvo_step_response.setValue(values.get("QSpinBox_galvo_step_response", 0))
@@ -562,12 +648,12 @@ class ControlPanel(QWidget):
         new_preset_name = self.QLineEdit_new_galvo_scan_preset.text().strip()
         if new_preset_name and new_preset_name not in self.galvo_scan_presets:
             self.galvo_scan_presets[new_preset_name] = {
-                "QDoubleSpinBox_galvo_range_x": self.QDoubleSpinBox_galvo_range_x.value(),
-                "QDoubleSpinBox_galvo_range_y": self.QDoubleSpinBox_galvo_range_y.value(),
-                "QDoubleSpinBox_dot_step_x": self.QDoubleSpinBox_dot_step_x.value(),
-                "QDoubleSpinBox_dot_step_y": self.QDoubleSpinBox_dot_step_y.value(),
-                "QDoubleSpinBox_galvo_offset_x": self.QDoubleSpinBox_galvo_offset_x.value(),
-                "QDoubleSpinBox_galvo_offset_y": self.QDoubleSpinBox_galvo_offset_y.value(),
+                "QDoubleSpinBox_galvo_range_x": self._volts(self.QDoubleSpinBox_galvo_range_x),
+                "QDoubleSpinBox_galvo_range_y": self._volts(self.QDoubleSpinBox_galvo_range_y),
+                "QDoubleSpinBox_dot_step_x": self._volts(self.QDoubleSpinBox_dot_step_x),
+                "QDoubleSpinBox_dot_step_y": self._volts(self.QDoubleSpinBox_dot_step_y),
+                "QDoubleSpinBox_galvo_offset_x": self._volts(self.QDoubleSpinBox_galvo_offset_x),
+                "QDoubleSpinBox_galvo_offset_y": self._volts(self.QDoubleSpinBox_galvo_offset_y),
                 "QSpinBox_galvo_ramp_time": self.QSpinBox_galvo_ramp_time.value(),
                 "QSpinBox_galvo_return_time": self.QSpinBox_galvo_return_time.value(),
                 "QSpinBox_galvo_step_response": self.QSpinBox_galvo_step_response.value()
@@ -646,6 +732,10 @@ class ControlPanel(QWidget):
             obj = getattr(self, name)
             if isinstance(obj, (QSpinBox, QDoubleSpinBox)):
                 values[name] = obj.value()
+        for box, _, _ in self._galvo_boxes():  # galvo boxes in volts, whatever they show
+            for name in dir(self):
+                if getattr(self, name) is box:
+                    values[name] = self._volts(box)
         with open(self.config["ConWidget Path"], 'w') as f:
             json.dump(values, f, indent=4)
 
@@ -653,9 +743,13 @@ class ControlPanel(QWidget):
         try:
             with open(self.config["ConWidget Path"], 'r') as f:
                 values = json.load(f)
+            galvo = {id(b) for b, _, _ in self._galvo_boxes()}
             for name, value in values.items():
                 widget = getattr(self, name, None)
                 if widget is not None:
-                    widget.setValue(value)
+                    if id(widget) in galvo:
+                        self._set_volts(widget, value)
+                    else:
+                        widget.setValue(value)
         except FileNotFoundError:
             pass
