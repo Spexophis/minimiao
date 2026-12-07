@@ -3,6 +3,7 @@
 # Licensed under the MIT License.
 
 
+import time
 import warnings
 
 import nidaqmx
@@ -326,6 +327,24 @@ class NIDAQ:
                 acq.stop()
                 acq = None
         self.logg.info("Photon counting stopped")
+
+    def wait_for_counts(self, timeout=2.0):
+        """After a finite run: wait until the read threads have delivered every
+        counter sample of the run (photon_counter_length per counter). Returns
+        False (and logs) if samples are still missing after ``timeout`` s."""
+        data = self.counter_data
+        if data is None or not self._active["photon_counters"]:
+            return True
+        n = self.photon_counter_length
+        t_end = time.monotonic() + timeout
+        while time.monotonic() < t_end:
+            if all(r >= n for r in data.received):
+                return True
+            if any(self._read_failed.get(("counter", i)) for i in range(len(data.received))):
+                break
+            time.sleep(0.001)
+        self.logg.error("Photon counts incomplete: received %s of %d samples", data.received, n)
+        return False
 
     def get_photon_counts(self, ind):
         if self._read_failed.get(("counter", ind)):

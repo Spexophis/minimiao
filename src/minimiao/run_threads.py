@@ -83,6 +83,7 @@ class PhotonCountList:
         self.count_starts = [0 for _ in range(n)]
         self.count_ends = [0 for _ in range(n)]
         self.count_lens = [max_length for _ in range(n)]
+        self.received = [0 for _ in range(n)]  # samples added since the last new_run
         self.callback = None
         self.request = None
         self.lock = threading.Lock()
@@ -90,6 +91,7 @@ class PhotonCountList:
     def add_element(self, elements: list, num: int, ind: int):
         with self.lock:
             d = np.asarray(elements, dtype=np.int64)
+            self.received[ind] += int(num)
             self.count_starts[ind] = self.count_ends[ind] % self.count_lens[ind]
             self.count_ends[ind] = (self.count_ends[ind] + num) % self.count_lens[ind]
             # counter values are cumulative; uint32 wrap-around is undone by the cast
@@ -112,6 +114,7 @@ class PhotonCountList:
             for ind in range(len(self.data_lists)):
                 self.data_lists[ind].append(0)
                 self.count_ends[ind] = 0
+                self.received[ind] = 0
 
     def snapshot(self, ind, n):
         """Copy of the last ``n`` counts of counter ``ind`` (safe while it is being filled)."""

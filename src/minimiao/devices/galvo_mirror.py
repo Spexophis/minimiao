@@ -676,7 +676,7 @@ class GalvoWaveform:
         run_in_samps, lag_samps = max(int(run_in_samps), 0), max(int(lag_samps), 0)
 
         ramp_samps = int(np.ceil(self.t_ramp_us * 1e-6 * sr))
-        scan_samps = int(np.ceil(self.t_scan_us * 1e-6 * sr))
+        scan_samps = int(self.n_pixels)  # one sample per pixel (t_scan_us * sr can round up)
         back_samps = int(np.ceil(self.t_flyback_us * 1e-6 * sr))
         lead = run_in_samps + lag_samps  # constant-speed samples before the first read pixel
 

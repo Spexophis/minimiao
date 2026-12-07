@@ -23,6 +23,7 @@ class CommandExecutor(QObject):
     sig_set_plots = pyqtSignal(str)
     sig_task_text = pyqtSignal(str)
     sig_dm_cmd_added = pyqtSignal(int)
+    sig_stand_z = pyqtSignal(int)
 
     def __init__(self, dev, cwd, cmp, path, config, logg=None, cf=None):
         super().__init__()
@@ -68,6 +69,7 @@ class CommandExecutor(QObject):
         self.sig_set_plots.connect(self._set_plots)
         self.sig_task_text.connect(self._show_task_text)
         self.sig_dm_cmd_added.connect(self._select_new_dm_cmd)
+        self.sig_stand_z.connect(self.ctrl_panel.display_stand_z_position)
         self.sig_plt.connect(self.plot_curve)
         # Deformable Mirror
         self.ao_panel.Signal_set_zernike.connect(self.set_zernike)
@@ -649,7 +651,7 @@ class CommandExecutor(QObject):
             return
         try:
             self.devs.daq.run_triggers()
-            time.sleep(0.2)
+            self.devs.daq.wait_for_counts()
             self._save_scan_result(tim, prefix)
         except Exception as e:
             self.finish_resolft_scan()
@@ -685,7 +687,7 @@ class CommandExecutor(QObject):
             return
         try:
             self.devs.daq.run_triggers()
-            time.sleep(0.2)
+            self.devs.daq.wait_for_counts()
             self._save_scan_result(tim, prefix)
         except Exception as e:
             self.finish_point_scan()
@@ -710,6 +712,28 @@ class CommandExecutor(QObject):
     def prepare_point_scan_3d(self, prefix):
         self._prepare_scan(prefix, resolft=False)
 
+    # Point Scan 3D: z stack with the stand focus drive (stand units), centred on
+    # the current focus; each plane is approached from above (backlash).
+    stack_z_half_range = 1200
+    stack_z_step = 40
+    stack_z_approach = 400
+    stack_z_tolerance = 2  # stand units: a plane is scanned once the stand is this close
+    stack_z_timeout_s = 5.0
+
+    def _move_stand_z_and_wait(self, target: int) -> int:
+        """Move the stand focus (from a worker thread) and wait until it reports the
+        target position. Returns the reached position."""
+        self.devs.dmi.mov_z(int(target))
+        t_end = time.monotonic() + self.stack_z_timeout_s
+        while abs(self.devs.dmi.current_z - target) > self.stack_z_tolerance and time.monotonic() < t_end:
+            time.sleep(0.02)
+            self.devs.dmi.get_z()
+        z = self.devs.dmi.current_z
+        if abs(z - target) > self.stack_z_tolerance:
+            self.logg.error(f"Stand z did not reach {target} (at {z})")
+        self.sig_stand_z.emit(int(z))
+        return z
+
     def point_scan_3d(self):
         tim = time.strftime("%Y%m%d%H%M%S")
         prefix = self._next_file_prefix(tim)
@@ -721,11 +745,14 @@ class CommandExecutor(QObject):
             return
         try:
             cpz = self.devs.dmi.current_z
-            psl = [-x + cpz for x in range(-1200, 1201, 40)]
-            self.set_stand_z_position(psl[0] + 400)
-            data = self.img_stack_iteration(psl)
-            self.set_stand_z_position(cpz)
-            tf.imwrite(prefix + "_point_scanning_3d_data.tif", data)
+            h, st = int(self.stack_z_half_range), int(self.stack_z_step)
+            psl = [cpz - x for x in range(-h, h + 1, st)]   # from cpz + h down to cpz - h
+            self._move_stand_z_and_wait(psl[0] + self.stack_z_approach)
+            data, reached = self.img_stack_iteration(psl)
+            self._move_stand_z_and_wait(cpz)
+            tf.imwrite(prefix + "_point_scanning_3d_data.tif", data.astype(np.float32))
+            np.savez(prefix + "_point_scanning_3d_z.npz", planned=np.array(psl), reached=np.array(reached),
+                     start=cpz, pmt_mode=self.ctrl_panel.get_pmt_mode())
         except Exception as e:
             self.finish_point_scan_3d()
             self.logg.error(f"Error running point scanning: {e}")
@@ -733,19 +760,17 @@ class CommandExecutor(QObject):
         self.finish_point_scan_3d()
 
     def img_stack_iteration(self, positions):
+        """Scan one point-scan frame per stand z position: (2 detectors, z, lines, pixels)
+        and the z positions the stand reported."""
         nz = len(positions)
-        imstack = np.zeros((2, nz, self.rec.point_scan_n_lines, self.rec.point_scan_n_pixels))
-        # res = np.zeros((3, nz, self.rec.scan_gate_len))
+        imstack = np.zeros((2, nz, self.rec.point_scan_n_lines, self.rec.point_scan_n_pixels), dtype=np.float32)
+        reached = []
         for n, pos in enumerate(positions):
-            self.set_stand_z_position(pos)
-            time.sleep(0.01)
+            reached.append(self._move_stand_z_and_wait(pos))
             self.one_scan()
-            imstack[0, n] = np.array(self.rec.live_rec[0]).astype(np.float32)
-            imstack[1, n] = np.array(self.rec.live_rec[1]).astype(np.float32)
-            # res[0, n] = np.arange(self.rec.scan_gate_len) / self.trg.sample_rate
-            # res[1, n] = np.array(self.rec.live_counts[0])
-            # res[2, n] = np.array(self.rec.live_counts[1])
-        return imstack
+            imstack[0, n] = self.rec.live_rec[0]
+            imstack[1, n] = self.rec.live_rec[1]
+        return imstack, reached
 
     def finish_point_scan_3d(self):
         try:
@@ -816,7 +841,7 @@ class CommandExecutor(QObject):
             return
         try:
             self.devs.daq.run_triggers()
-            time.sleep(0.2)
+            self.devs.daq.wait_for_counts()
             prescan = np.array(self.rec.live_rec).astype(np.float32)
             self._labelling_stop_daq()
             tf.imwrite(prefix + "_labelling_prescan_image.tif", data=prescan,
@@ -884,7 +909,7 @@ class CommandExecutor(QObject):
             return
         try:
             self.devs.daq.run_triggers()
-            time.sleep(0.2)
+            self.devs.daq.wait_for_counts()
             traces = np.stack([self.lbl.split_traces(cnt, len(spots), move_samples, readout_samples)
                                for cnt in lab_rec.live_counts], axis=1).astype(np.float32)
             np.savez(prefix + "_labelling_traces.npz",
@@ -1079,7 +1104,7 @@ class CommandExecutor(QObject):
     def one_scan(self):
         self.rec.prepare_point_scan_live_recon()
         self.devs.daq.run_triggers()
-        time.sleep(0.01)
+        self.devs.daq.wait_for_counts()
         self.devs.daq.pause_photon_count()
         self.devs.daq.stop_triggers(_close=False)
 
