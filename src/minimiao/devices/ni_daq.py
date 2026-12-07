@@ -435,7 +435,10 @@ class NIDAQ:
                         self.tasks["analog_out"].wait_until_done(WAIT_INFINITELY)
                     if self._active["analog_in"] and self._running["analog_in"]:
                         self.tasks["analog_in"].wait_until_done(WAIT_INFINITELY)
-                        self.analog_reader.read_many_sample(data=self.analog_data,
+                        # a single-channel reader needs a 1D array: read into the row (a view)
+                        buf = (self.analog_data if isinstance(self.analog_reader, AnalogMultiChannelReader)
+                               else self.analog_data[0])
+                        self.analog_reader.read_many_sample(data=buf,
                                                             number_of_samples_per_channel=READ_ALL_AVAILABLE)
                         if self.analog_pmt_data is not None:
                             pmt_ch = -self.analog_data[0]
