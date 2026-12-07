@@ -17,6 +17,8 @@ class ControlPanel(QWidget):
     Signal_obj_corr_move = pyqtSignal(int)
     Signal_piezo_move = pyqtSignal(str, float)
     Signal_set_laser = pyqtSignal(list, bool, float)
+    Signal_pmt_enable = pyqtSignal(bool, float, float, float)  # on, gain %, bandwidth Hz, offset V
+    Signal_pmt_apply = pyqtSignal(float, float, float)  # gain %, bandwidth Hz, offset V
     Signal_daq_update = pyqtSignal(int)
     Signal_daq_reset = pyqtSignal()
     Signal_plot_trigger = pyqtSignal()
@@ -39,12 +41,14 @@ class ControlPanel(QWidget):
 
         self.position_panel = self._create_position_panel()
         self.laser_panel = self._create_laser_panel()
+        self.pmt_panel = self._create_pmt_panel()
         self.daq_panel = self._create_daq_panel()
         self.acq_panel = self._create_acquisition_panel()
 
         splitter = QSplitter(Qt.Orientation.Vertical)
         splitter.addWidget(self.position_panel)
         splitter.addWidget(self.laser_panel)
+        splitter.addWidget(self.pmt_panel)
         splitter.addWidget(self.daq_panel)
         splitter.addWidget(self.acq_panel)
 
@@ -180,6 +184,39 @@ class ControlPanel(QWidget):
         group.setLayout(group_layout)
         return group
 
+    # bandwidth choices of the PMT amplifier (label -> Hz)
+    PMT_BANDWIDTHS = {"80 MHz": 80e6, "2.5 MHz": 2.5e6, "250 kHz": 250e3}
+
+    def _create_pmt_panel(self):
+        group = cw.GroupWidget()
+        pmt_scroll_area, pmt_scroll_layout = cw.create_scroll_area("G")
+
+        self.QDoubleSpinBox_pmt_gain = cw.DoubleSpinBoxWidget(0, 100, 0.5, 1, 0.0)
+        self.QComboBox_pmt_bandwidth = cw.ComboBoxWidget(list_items=list(self.PMT_BANDWIDTHS))
+        self.QDoubleSpinBox_pmt_offset = cw.DoubleSpinBoxWidget(-1.5, 1.5, 0.001, 3, 0.0)
+        self.QPushButton_pmt_on = cw.PushButtonWidget('PMT ON', checkable=True)
+        self.QPushButton_pmt_apply = cw.PushButtonWidget('Apply')
+        self.QLCDNumber_pmt_volts = cw.LCDNumberWidget(0.0, 5)
+        self.QLabel_pmt_state = cw.LabelWidget(str('OFF'))
+
+        pmt_scroll_layout.addWidget(cw.LabelWidget(str('PMT1001')), 0, 0)
+        pmt_scroll_layout.addWidget(cw.LabelWidget(str('Gain / %')), 0, 1)
+        pmt_scroll_layout.addWidget(cw.LabelWidget(str('Bandwidth')), 0, 2)
+        pmt_scroll_layout.addWidget(cw.LabelWidget(str('Offset / V')), 0, 3)
+        pmt_scroll_layout.addWidget(cw.LabelWidget(str('Control / V')), 0, 4)
+        pmt_scroll_layout.addWidget(self.QPushButton_pmt_on, 1, 0)
+        pmt_scroll_layout.addWidget(self.QDoubleSpinBox_pmt_gain, 1, 1)
+        pmt_scroll_layout.addWidget(self.QComboBox_pmt_bandwidth, 1, 2)
+        pmt_scroll_layout.addWidget(self.QDoubleSpinBox_pmt_offset, 1, 3)
+        pmt_scroll_layout.addWidget(self.QLCDNumber_pmt_volts, 1, 4)
+        pmt_scroll_layout.addWidget(self.QLabel_pmt_state, 2, 0)
+        pmt_scroll_layout.addWidget(self.QPushButton_pmt_apply, 2, 1)
+
+        group_layout = QVBoxLayout(group)
+        group_layout.addWidget(pmt_scroll_area)
+        group.setLayout(group_layout)
+        return group
+
     def _create_daq_panel(self):
         group = cw.GroupWidget()
         daq_scroll_area, daq_scroll_layout = cw.create_scroll_area("G")
@@ -272,6 +309,8 @@ class ControlPanel(QWidget):
         self.QPushButton_laser_488_0.clicked.connect(self.set_laser_488_0)
         self.QPushButton_laser_488_1.clicked.connect(self.set_laser_488_1)
         self.QPushButton_laser_405.clicked.connect(self.set_laser_405)
+        self.QPushButton_pmt_on.clicked.connect(self.set_pmt_on)
+        self.QPushButton_pmt_apply.clicked.connect(self.apply_pmt_settings)
         self.QSpinBox_daq_sample_rate.valueChanged.connect(self.update_daq)
         self.QPushButton_reset_daq.clicked.connect(self.reset_daq)
         self.QPushButton_plot_trigger.clicked.connect(self.plot_trigger_sequence)
@@ -361,6 +400,27 @@ class ControlPanel(QWidget):
     def set_laser_405(self, checked: bool):
         power = self.QDoubleSpinBox_laserpower_405.value()
         self.Signal_set_laser.emit(["405"], checked, power)
+
+    def get_pmt_settings(self):
+        """(gain %, bandwidth Hz, output offset V) from the PMT panel."""
+        return (self.QDoubleSpinBox_pmt_gain.value(),
+                self.PMT_BANDWIDTHS[self.QComboBox_pmt_bandwidth.currentText()],
+                self.QDoubleSpinBox_pmt_offset.value())
+
+    @pyqtSlot(bool)
+    def set_pmt_on(self, checked: bool):
+        self.Signal_pmt_enable.emit(checked, *self.get_pmt_settings())
+
+    @pyqtSlot()
+    def apply_pmt_settings(self):
+        self.Signal_pmt_apply.emit(*self.get_pmt_settings())
+
+    def display_pmt_status(self, volts, enabled):
+        """Control voltage and on / off state read back from the PMT (None if unknown)."""
+        if volts is not None:
+            self.QLCDNumber_pmt_volts.display(f"{volts:.3f}")
+        self.QLabel_pmt_state.setText("ON" if enabled else "OFF")
+        self.QPushButton_pmt_on.setChecked(bool(enabled))
 
     def get_lasers(self):
         lasers = []

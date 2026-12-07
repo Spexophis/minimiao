@@ -57,6 +57,9 @@ class CommandExecutor(QObject):
         self.ctrl_panel.Signal_piezo_move.connect(self.set_piezo_positions)
         # Lasers
         self.ctrl_panel.Signal_set_laser.connect(self.set_laser)
+        # PMT (Thorlabs PMT1001)
+        self.ctrl_panel.Signal_pmt_enable.connect(self.set_pmt_enable)
+        self.ctrl_panel.Signal_pmt_apply.connect(self.set_pmt_settings)
         # DAQ
         self.ctrl_panel.Signal_daq_reset.connect(self.reset_daq_channels)
         self.ctrl_panel.Signal_daq_update.connect(self.update_daq_sample_rate)
@@ -95,6 +98,7 @@ class CommandExecutor(QObject):
             self.logg.info("Finish setting up controllers")
         except Exception as e:
             self.logg.error(f"Initial setup Error: {e}")
+        self._show_pmt_status()  # PMT panel: state read from the PMT (off at start)
 
     def reset_galvo_positions(self):
         g_x, g_y = self.ctrl_panel.get_galvo_positions()
@@ -198,6 +202,52 @@ class CommandExecutor(QObject):
                 self.devs.laser.laser_off(laser)
             except Exception as e:
                 self.logg.error(f"Cobolt Laser Error: {e}")
+
+    def _pmt(self):
+        pmt = getattr(self.devs, "pmt", None)
+        if pmt is None:
+            self.logg.error("PMT1001 is not connected")
+        return pmt
+
+    def _show_pmt_status(self):
+        pmt = getattr(self.devs, "pmt", None)
+        if pmt is None:
+            self.ctrl_panel.display_pmt_status(None, False)
+            return
+        try:
+            self.ctrl_panel.display_pmt_status(pmt.get_gain_volts(), pmt.is_enabled())
+        except Exception as e:
+            self.logg.error(f"PMT Error: {e}")
+
+    @pyqtSlot(float, float, float)
+    def set_pmt_settings(self, gain: float, bandwidth: float, offset: float):
+        """Send gain (%), bandwidth (Hz) and output offset (V) to the PMT."""
+        pmt = self._pmt()
+        if pmt is not None:
+            try:
+                pmt.set_bandwidth(bandwidth)
+                pmt.set_offset(offset)
+                pmt.set_gain(gain)
+            except Exception as e:
+                self.logg.error(f"PMT Error: {e}")
+        self._show_pmt_status()
+
+    @pyqtSlot(bool, float, float, float)
+    def set_pmt_enable(self, on: bool, gain: float, bandwidth: float, offset: float):
+        """PMT on: send the panel settings, then switch the high voltage on. Off: switch it off."""
+        pmt = self._pmt()
+        if pmt is not None:
+            try:
+                if on:
+                    pmt.set_bandwidth(bandwidth)
+                    pmt.set_offset(offset)
+                    pmt.set_gain(gain)
+                    pmt.enable(True)
+                else:
+                    pmt.enable(False)
+            except Exception as e:
+                self.logg.error(f"PMT Error: {e}")
+        self._show_pmt_status()
 
     def set_lasers(self, lasers):
         pws = self.ctrl_panel.get_cobolt_laser_power("all")
