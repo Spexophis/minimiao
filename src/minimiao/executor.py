@@ -97,8 +97,6 @@ class CommandExecutor(QObject):
             self.reset_galvo_positions()
             self.reset_piezo_positions()
             self.laser_lists = list(self.devs.laser.lasers.keys())
-            sc = self.ctrl_panel.get_galvo_scan_set()
-            self.ctrl_panel.load_selected_preset(sc)
             self.ao_panel.QComboBox_dms.addItem(self.devs.dfm.dm_model)
             for i in range(len(self.devs.dfm.dm_cmd)):
                 self.ao_panel.QComboBox_cmd.addItem(f"{i}")
@@ -129,17 +127,19 @@ class CommandExecutor(QObject):
             self.logg.error(f"Galvo panel timing constants: {e}")
 
     def _calibration_status(self, on):
+        """Galvo panel calibration line: "short\ndetails" (details as tooltip)."""
         cor, path = getattr(self, "scan_corrector", None), self.config.get(self.SCAN_CALIBRATION_KEY, "")
         if cor is None:
-            return "No scan calibration: galvo volts. Calibrate with a square grid."
+            return "none (volts)\nNo scan calibration: the galvo parameters are in volts. Calibrate with a square grid."
         cal = cor.cal
         sx, sy = cal.um_per_volt
         name = f"{os.path.basename(path)} ({cal.info.get('date', '?')[:16]})"
         if not on:
-            return f"Calibration off: raw galvo volts. Available: {name}"
+            return f"off (volts)\nCalibration off: raw galvo volts. Available: {name}"
         field = ("linear (scale, axis angle)" if cor.linear else
                  f"nonlinearity corrected in X {cor.lo[0]:.2f}..{cor.hi[0]:.2f} V, Y {cor.lo[1]:.2f}..{cor.hi[1]:.2f} V")
-        return (f"In use: {cor.scale_um_per_v:.3f} um/V on X and Y (measured X {sx:.3f}, Y {sy:.3f}), "
+        return (f"{cor.scale_um_per_v:.3f} um/V\n"
+                f"In use: {cor.scale_um_per_v:.3f} um/V on X and Y (measured X {sx:.3f}, Y {sy:.3f}), "
                 f"axis {90 + cal.info.get('skew_deg', 0.0):.2f} -> 90 deg, {field}. {name}")
 
     def _load_scan_calibration(self):
@@ -260,7 +260,7 @@ class CommandExecutor(QObject):
             except Exception as e2:
                 self.logg.error(f"Calibrate Scan: cannot write {prefix}: {e2}")
             return
-        cal.info.update({"detector": det, "scan": self.ctrl_panel.get_galvo_scan_set()})
+        cal.info.update({"detector": det})
         try:
             cal.save(prefix + ".json")
             tf.imwrite(prefix + "_grid.tif", data=img.astype(np.float32), photometric="minisblack")
@@ -578,20 +578,15 @@ class CommandExecutor(QObject):
     @pyqtSlot(bool, str)
     def video(self, sw: bool, md: str):
         if sw:
-            scan = self.ctrl_panel.get_galvo_scan_set()
-            if md in self.PSF_MODES or scan.lower().replace('_', ' ').startswith(md.lower()):
-                try:
-                    self.prepare_video(md)
-                    self.logg.info(f"Finish preparing video")
-                except Exception as e:
-                    self.logg.error(f"Error preparing imaging video: {e}")
-                    self.devs.daq.stop_triggers()
-                    self.lasers_off()
-                    return
-                self.start_video()
-            else:
-                self.logg.error(f"Error: galvo set {scan} and video mode {md} does not match")
+            try:
+                self.prepare_video(md)
+                self.logg.info(f"Finish preparing video")
+            except Exception as e:
+                self.logg.error(f"Error preparing imaging video: {e}")
+                self.devs.daq.stop_triggers()
+                self.lasers_off()
                 return
+            self.start_video()
         else:
             self.stop_video()
 
@@ -818,14 +813,11 @@ class CommandExecutor(QObject):
 
     @pyqtSlot(str, int)
     def data_acquisition(self, acq_mod: str, acq_num: int):
-        scan = self.ctrl_panel.get_galvo_scan_set()
-        if acq_mod == "RESOLFT Scan 2D" and scan.lower().startswith("resolft"):
+        if acq_mod == "RESOLFT Scan 2D":
             self.run_resolft_scan(acq_num)
-        elif acq_mod == "Point Scan 2D" and scan.lower().startswith("point"):
+        elif acq_mod == "Point Scan 2D":
             self.run_point_scan(acq_num)
-        # if acq_mod == "RESOLFT Scan 3D" and scan.lower().startswith("resolft"):
-        #     self.run_resolft_scan_3d(acq_num)
-        elif acq_mod == "Point Scan 3D" and scan.lower().startswith("point"):
+        elif acq_mod == "Point Scan 3D":
             self.run_point_scan_3d(acq_num)
         elif acq_mod == "Labeling Measurement":
             self.run_labelling_measurement(acq_num)
@@ -844,8 +836,11 @@ class CommandExecutor(QObject):
         self.write_scan_data(fd)
         self.devs.daq.clear_detector_data()
 
+    # file name part of each scan kind (written by write_scan_data)
+    SCAN_LABELS = {"point": "point_scan", "resolft": "resolft_scan", "psf_xz": "psf_xz", "psf_yz": "psf_yz"}
+
     def write_scan_data(self, fd: str):
-        scan = self.ctrl_panel.get_galvo_scan_set()
+        scan = getattr(self, "_scan_label", "scan")
         img_res = np.array(self.rec.live_rec).astype(np.float32)
         tf.imwrite(str(fd + r"_" + scan + r"_recon_image.tif"), data=img_res,
                    compression='zlib', photometric="minisblack")
@@ -897,6 +892,7 @@ class CommandExecutor(QObject):
         """Write the triggers of one frame - kind "resolft" / "point" (2D galvo) or
         "psf_xz" / "psf_yz" (section with the piezo) - set up the reconstruction
         and arm the APD / PMT."""
+        self._scan_label = self.SCAN_LABELS.get(kind, kind)
         self.lasers = self.ctrl_panel.get_lasers()
         self.set_lasers(self.lasers)
         self.update_trigger_parameters()
@@ -1058,6 +1054,7 @@ class CommandExecutor(QObject):
 
     def prepare_point_scan_3d(self, prefix):
         self._prepare_scan(prefix, "point")
+        self._scan_label = "point_scan_3d"
 
     # Point Scan 3D: z stack with the piezo, through the GUI z range / step (um),
     # centred on the GUI origin; the piezo returns to the origin afterwards.
@@ -1310,15 +1307,9 @@ class CommandExecutor(QObject):
                                 always_folder=True)
 
     def prepare_auto_roi(self):
-        mth = self.ctrl_panel.get_live_mode()
-        scan = self.ctrl_panel.get_galvo_scan_set()
-        if scan.lower().replace('_', ' ').startswith(mth.lower()):
-            self.lasers = self.ctrl_panel.get_lasers()
-            self.set_lasers(self.lasers)
-            self.update_digital_timings()
-        else:
-            self.logg.error(f"Error: galvo set {scan} and video mode {mth} does not match")
-            return
+        self.lasers = self.ctrl_panel.get_lasers()
+        self.set_lasers(self.lasers)
+        self.update_digital_timings()
 
     def auto_roi(self, vd_mod):
         try:
