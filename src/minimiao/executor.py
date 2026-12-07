@@ -623,6 +623,9 @@ class CommandExecutor(QObject):
             x_axis, y_axis, x_name, x_unit, y_name, y_unit = self.trg.display_axes
             np.savez(str(fd + r"_" + scan + r"_axes.npz"), x=np.asarray(x_axis), y=np.asarray(y_axis),
                      x_name=f"{x_name} ({x_unit})", y_name=f"{y_name} ({y_unit})")  # image columns / rows
+            z_check = (getattr(self, "_scan_extra", None) or {}).pop("z_check", None)
+            if z_check:
+                np.savez(str(fd + r"_" + scan + r"_z_check.npz"), **z_check)
             with pd.ExcelWriter(str(fd + r"_" + scan + r"_scan_positions.xlsx"), engine="openpyxl") as writer:
                 # single piezo axis (z)
                 df_pos = pd.DataFrame(np.atleast_1d(self.trg.piezo_scan_positions), columns=["axis_z"])
@@ -697,6 +700,7 @@ class CommandExecutor(QObject):
         self._start_acquisition("RESOLFT Scanning Acquisition", self.resolft_scan, n, "resolft_scan")
 
     def psf_scan(self, kind):
+        self._scan_extra = {}
         tim = time.strftime("%Y%m%d%H%M%S")
         prefix = self._next_file_prefix(tim)
         try:
@@ -708,10 +712,38 @@ class CommandExecutor(QObject):
         try:
             self.devs.daq.run_triggers()
             self.devs.daq.wait_for_counts()
+            self._scan_extra = {"z_check": self._measure_section_z()}
             self._save_scan_result(tim, prefix)
         except Exception as e:
             self.logg.error(f"Error running PSF section scanning: {e}")
         self.finish_psf_scan()
+
+    def _measure_section_z(self):
+        """Piezo position measured during each plane of the last section scan: mean and
+        peak-to-peak of the piezo sensor (AI 2, um via piezo_conv_factor) over that plane's
+        readout samples. Logs planes that are off by more than a quarter z step."""
+        readers = self._detector_readers(positions=True) or []
+        data = self.devs.daq.analog_data
+        if 2 not in readers or data is None:
+            return None
+        sensor = np.asarray(data)[readers.index(2)] * self.trg.piezo_conv_factor
+        n_lines, n_pixels = self.trg.scan_shape
+        lead, pad = self.trg.scan_frame_lead, self.trg.scan_line_pad
+        line_len = (sensor.size - lead) // n_lines
+        z_set = np.asarray(self.trg.display_axes[1], dtype=float)
+        mean, ptp = np.empty(n_lines), np.empty(n_lines)
+        for k in range(n_lines):
+            seg = sensor[lead + k * line_len: lead + k * line_len + line_len - pad]   # the plane's pixels
+            mean[k], ptp[k] = seg.mean(), np.ptp(seg)
+        # the sensor may have its own offset: compare plane-to-plane positions to the set ones
+        err = (mean - mean.mean()) - (z_set - z_set.mean())
+        z_step = np.abs(np.diff(z_set)).max() if z_set.size > 1 else 0.0
+        if z_step and np.abs(err).max() > 0.25 * z_step:
+            self.logg.error(f"PSF section: piezo off its plane by up to {np.abs(err).max():.3f} um "
+                            f"(z step {z_step:.3f} um) - increase Piezo Return / section_piezo_settle_s")
+        self.logg.info(f"PSF section z check: max deviation {np.abs(err).max():.3f} um, "
+                       f"max motion within a plane {ptp.max():.3f} um")
+        return {"z_set_um": z_set, "z_measured_um": mean, "z_motion_in_plane_um": ptp, "z_relative_error_um": err}
 
     def finish_psf_scan(self):
         try:

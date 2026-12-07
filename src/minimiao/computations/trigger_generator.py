@@ -345,8 +345,12 @@ class TriggerSequence:
             z_line[nx * cyc:nx * cyc + n_piezo] = z_v[k] + (z_next - z_v[k]) * ramp
             z_line[nx * cyc + n_piezo:] = z_next
             z_seq.append(z_line)
-        # frame lead-in: piezo back from the last plane to the first, galvo on the first pixel
-        lead_z = np.r_[z_v[-1] + (z_v[0] - z_v[-1]) * ramp, np.full(settle, z_v[0])]
+        # frame lead-in: piezo back from the last plane to the first (at the same speed as
+        # the plane-to-plane moves, so it takes longer for a larger range), galvo on the first pixel
+        z_step = np.abs(np.diff(z_v)).max() if nz > 1 else 0.0
+        n_lead = n_piezo if z_step == 0 else max(n_piezo, int(np.ceil(n_piezo * abs(z_v[-1] - z_v[0]) / z_step)))
+        ramp_lead = 0.5 * (1 - np.cos(np.pi * (np.arange(1, n_lead + 1) / n_lead)))
+        lead_z = np.r_[z_v[-1] + (z_v[0] - z_v[-1]) * ramp_lead, np.full(settle, z_v[0])]
         lead = lead_z.size
         lat_seq = np.concatenate([np.full(lead, lat[0])] + lat_seq)
         z_seq = np.concatenate([lead_z] + z_seq)
