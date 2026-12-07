@@ -793,8 +793,11 @@ class CommandExecutor(QObject):
                 raise ValueError("488 readout TTL window is empty")
 
             # ---- 1. pre-scan -------------------------------------------------
+            galvo_bw = float(self.trg.galvo.gs.closed_loop_bandwidth_Hz)
+            galvo_tau_s = 1.0 / (2 * np.pi * galvo_bw)  # mirror lags its command with this time constant
             dtr, gtr, dch, gch, pos, gts, pdw = self.trg.generate_labelling_prescan(
-                dwell_s=self.lbl.prescan_dwell_s, readout_laser=readout_laser)
+                dwell_s=self.lbl.prescan_dwell_s, readout_laser=readout_laser,
+                settle_s=self.lbl.prescan_settle_tau * galvo_tau_s)
             gtr = np.atleast_2d(gtr)
             if gtr.shape[0] != 2:
                 raise ValueError("Labelling measurement needs both galvo axes scanning")
@@ -829,7 +832,9 @@ class CommandExecutor(QObject):
             spots = self.lbl.find_point_sources(img, sigma=self.lbl.spot_sigma,
                                                 min_distance=self.lbl.spot_min_distance,
                                                 threshold_sigma=self.lbl.spot_threshold)
-            vmaps = self.lbl.pixel_voltage_maps(gtr, gts[0], ny, nx, pdw[0])
+            # voltages where the mirror actually was during each pixel's readout
+            mirror = self.lbl.galvo_response(gtr, self.trg.sample_rate, galvo_bw)
+            vmaps = self.lbl.pixel_voltage_maps(mirror, gts[0], ny, nx, pdw[0])
             if vmaps is None:
                 raise ValueError("pre-scan gate does not match the image size")
             for sp in spots:
@@ -849,10 +854,13 @@ class CommandExecutor(QObject):
             radius = self.lbl.dither_radius_px * float(min(abs(d) for d in self.trg.dot_steps))
             targets = np.array([sp["volts"] for sp in spots])
             tail = 4
-            gseq, move_samples, freqs = self.lbl.build_dither_sequences(
+            # the mirror follows its command with a first-order lag (closed-loop bandwidth)
+            settle = int(np.ceil(self.lbl.dither_settle_tau * galvo_tau_s * self.trg.sample_rate))
+            gseq, move_samples, freqs, radii_cmd = self.lbl.build_dither_sequences(
                 targets, start=gtr[:, -1], galvo=self.trg.galvo, sample_rate=self.trg.sample_rate,
                 readout_samples=readout_samples, radius=radius, freq_hz=self.lbl.dither_freq_hz,
-                min_move_samples=self.trg.galvo_step_response_samples, tail_samples=tail)
+                min_move_samples=self.trg.galvo_step_response_samples, tail_samples=tail,
+                settle_samples=settle, bandwidth_hz=galvo_bw if self.lbl.dither_compensate else None)
             ddch = [readout_laser, self.trg.APD_CH]  # readout laser + APD enable
             dseq, gate = self.lbl.build_dither_triggers(len(spots), len(ddch), move_samples, readout_samples, tail)
             self.devs.daq.write_triggers(analog_sequences=gseq, analog_channels=gch,
@@ -867,7 +875,9 @@ class CommandExecutor(QObject):
             self._emit_acquisition_live()
             self.logg.info(f"Labelling measurement: {len(spots)} points x "
                            f"{readout_samples / self.trg.sample_rate * 1e3:.3g} ms readout, "
-                           f"dither {radius:.4g} V at {', '.join(f'{f:.0f}' for f in freqs)} Hz")
+                           f"dither {radius:.4g} V (commanded {', '.join(f'{r:.4g}' for r in radii_cmd)} V) "
+                           f"at {', '.join(f'{f:.0f}' for f in freqs)} Hz, "
+                           f"{settle / self.trg.sample_rate * 1e3:.2f} ms settling before each readout")
         except Exception as e:
             self.logg.error(f"Error preparing labelling point readout: {e}")
             self._labelling_finish()
@@ -884,8 +894,11 @@ class CommandExecutor(QObject):
                      volts=targets, galvo_channels=np.array(gch),
                      pmt_mode=self.ctrl_panel.get_pmt_mode(), detect_slot=self.lbl.detect_slot,
                      sample_rate=self.trg.sample_rate, readout_samples=readout_samples,
-                     move_samples=move_samples, dither_radius_v=radius, dither_freq_hz=freqs,
+                     move_samples=move_samples,  # samples before each readout (move + settle)
+                     settle_samples=settle, dither_radius_v=radius, dither_radius_cmd_v=radii_cmd,
+                     dither_freq_hz=freqs, galvo_bandwidth_hz=galvo_bw,
                      prescan_dwell_s=self.lbl.prescan_dwell_s,
+                     prescan_settle_s=self.lbl.prescan_settle_tau * galvo_tau_s,
                      laser_powers=np.array(self.ctrl_panel.get_cobolt_laser_power("all")))
             if self.devs.daq.analog_data is not None:
                 np.save(prefix + "_labelling_position_records.npy", self.devs.daq.analog_data)

@@ -340,16 +340,19 @@ class TriggerSequence:
         return (digital_3d, galvo_seqs_3d, piezo_seq,
                 dig_chs, gv_chs, [0], total_pos, gates_3d)
 
-    def generate_labelling_prescan(self, dwell_s=50e-6, readout_laser=2):
+    def generate_labelling_prescan(self, dwell_s=50e-6, readout_laser=2, settle_s=0.0):
         """Quick readout-only RESOLFT frame for the labeling measurement: every
-        pixel is one ``dwell_s`` readout window, with the APD and PMT gates on the
-        same window. The GUI TTL timings are restored afterwards."""
+        pixel is one ``dwell_s`` readout window, starting ``settle_s`` after the
+        pixel cycle begins so the galvo has settled from the previous step, with
+        the APD and PMT gates on the same window. The GUI TTL timings are
+        restored afterwards."""
         dwell = max(int(round(dwell_s * self.sample_rate)), 1)
+        settle = max(int(round(settle_s * self.sample_rate)), 0)
         starts, ends = list(self.digital_starts), list(self.digital_ends)
         try:
             for ch in [readout_laser, self.APD_CH, self.PMT_CH]:
-                self.digital_starts[ch] = 0
-                self.digital_ends[ch] = dwell
+                self.digital_starts[ch] = settle
+                self.digital_ends[ch] = settle + dwell
             return self.generate_resolft_scan_2d([readout_laser])
         finally:
             self.digital_starts, self.digital_ends = starts, ends

@@ -16,6 +16,7 @@ creates one ``LabellingMeasurement`` instance (``cmp.lbl``) that holds the setti
 
 import numpy as np
 from scipy import ndimage
+from scipy.signal import lfilter
 from skimage.feature import peak_local_max
 
 from minimiao import logger
@@ -28,6 +29,9 @@ class LabellingMeasurement:
         self.logg = logg or logger.setup_logging()
         # pre-scan: readout-only frame, dwell time per pixel
         self.prescan_dwell_s = 50e-6
+        # wait this many galvo time constants after each pixel step before the
+        # pre-scan readout (the mirror lags its command; 0 = read at once)
+        self.prescan_settle_tau = 3.0
         # detector image used to find point sources: 0 = APD, 1 = PMT
         self.detect_slot = 0
         # point source detection
@@ -37,6 +41,11 @@ class LabellingMeasurement:
         # dither inside the PSF during the readout
         self.dither_radius_px = 0.5  # half-width, in pre-scan pixel steps
         self.dither_freq_hz = 2000.0  # reduced automatically to the galvo limits
+        # galvo response (closed-loop bandwidth from the galvo model): settle this many
+        # mirror time constants on the spot before each readout, and scale the
+        # commanded dither so the mirror itself moves by dither_radius_px
+        self.dither_settle_tau = 5.0
+        self.dither_compensate = True
 
     @staticmethod
     def find_point_sources(img, sigma=1.0, min_distance=2, threshold_sigma=5.0, exclude_border=False):
@@ -103,6 +112,18 @@ class LabellingMeasurement:
 
 
     @staticmethod
+    def galvo_response(sequences, sample_rate, bandwidth_hz):
+        """Mirror position for a command sequence: first-order closed-loop response
+        with ``bandwidth_hz`` (the galvo model's closed-loop bandwidth), starting at
+        rest on the first command sample."""
+        seq = np.atleast_2d(np.asarray(sequences, dtype=np.float64))
+        a = np.exp(-2 * np.pi * bandwidth_hz / sample_rate)
+        out = np.empty_like(seq)
+        for k, row in enumerate(seq):
+            out[k] = lfilter([1 - a], [1, -a], row - row[0]) + row[0]
+        return out
+
+    @staticmethod
     def voltages_at(vmaps, y, x):
         """Bilinear interpolation of the (n_channels, ny, nx) voltage maps at
         sub-pixel position (y, x). Returns one voltage per channel."""
@@ -116,19 +137,26 @@ class LabellingMeasurement:
 
     @staticmethod
     def build_dither_sequences(targets, start, galvo, sample_rate, readout_samples, radius,
-                               freq_hz, min_move_samples, tail_samples=4, freq_ratio=0.83):
+                               freq_hz, min_move_samples, tail_samples=4, freq_ratio=0.83,
+                               settle_samples=0, bandwidth_hz=None):
         """
         Galvo waveforms that visit each target, one after another, and dither the
-        surrounding beam during a readout window.
+        beam around it during a readout window.
 
         For every target the sequence holds ``move`` samples of a minimum-jerk
-        move (lasers off) followed by ``readout_samples`` samples of dither:
-        channel k follows ``target_k + radius * sin(w_k t)`` with
-        ``w_1 = freq_ratio * w_0`` so the pattern fills the square with half-width
+        move, ``settle_samples`` of dither while the mirror catches up with the
+        command (lasers off), then ``readout_samples`` of dither (lasers on):
+        channel k follows ``target_k + r_k * sin(w_k t)`` with
+        ``w_1 = freq_ratio * w_0`` so the pattern fills the square of half-width
         ``radius`` around the target. The move length is the same for all targets
         (the shortest one that keeps every move inside the galvo velocity and
         acceleration limits), so each target occupies a segment of equal length.
-        The dither frequency is reduced if needed to respect those limits.
+
+        With ``bandwidth_hz`` (closed-loop galvo bandwidth, first-order model)
+        each axis's commanded amplitude is raised by the attenuation at its
+        dither frequency, ``r_k = radius * sqrt(1 + (f_k / bandwidth)^2)``, so the
+        mirror itself moves by about ``radius``. The dither frequency is reduced
+        if needed to keep the commanded dither inside the galvo limits.
 
         Parameters
         ----------
@@ -136,7 +164,8 @@ class LabellingMeasurement:
         start   : (n_channels,) command voltage before the sequence starts.
         galvo   : waveform object providing ``get_trajectory`` and ``gs`` limits.
 
-        Returns (sequences (n_channels, n_samples), move_samples, freqs_hz).
+        Returns (sequences (n_channels, n_samples), pre_samples, freqs_hz, radii_cmd)
+        where ``pre_samples`` = move + settle samples before each readout.
         """
         targets = np.atleast_2d(np.asarray(targets, dtype=np.float64))
         n_pts, n_ch = targets.shape
@@ -144,22 +173,33 @@ class LabellingMeasurement:
         dt_us = 1e6 / sample_rate
         v_max = galvo.gs.max_command_velocity_V_per_us
         a_max = galvo.gs.max_command_accel_V_per_us2
+        settle_samples = max(int(settle_samples), 0)
 
-        # dither angular frequencies [rad/us], kept at half the galvo limits
+        def gain(w):  # first-order closed-loop amplitude response at w [rad/us]
+            if not bandwidth_hz:
+                return 1.0
+            return 1.0 / np.sqrt(1.0 + (w / (2 * np.pi * bandwidth_hz * 1e-6)) ** 2)
+
+        # dither angular frequencies [rad/us] and commanded amplitudes, kept at half the galvo limits
         w0 = 2 * np.pi * float(freq_hz) * 1e-6
         ws = np.array([w0 * (freq_ratio ** k) for k in range(n_ch)])
-        if radius > 0:
-            w_lim = min(0.5 * v_max / radius, np.sqrt(0.5 * a_max / radius))
-            ws = np.minimum(ws, w_lim)
         ws = np.minimum(ws, 2 * np.pi * (sample_rate / 8.0) * 1e-6)
+        rs = np.full(n_ch, float(radius))
+        for k in range(n_ch):
+            for _ in range(50):
+                rs[k] = radius / gain(ws[k])
+                if rs[k] <= 0 or (rs[k] * ws[k] <= 0.5 * v_max and rs[k] * ws[k] ** 2 <= 0.5 * a_max):
+                    break
+                ws[k] *= 0.9
 
-        t_dither = (np.arange(readout_samples) + 1) * dt_us
-        d_pos = np.empty((n_ch, readout_samples))
+        n_dither = settle_samples + readout_samples
+        t_dither = (np.arange(n_dither) + 1) * dt_us
+        d_pos = np.empty((n_ch, n_dither))
         d_vel_start = np.empty(n_ch)
         d_vel_end = np.empty(n_ch)
         for k in range(n_ch):
-            d_pos[k], vel = LabellingMeasurement._lissajous(t_dither, ws[k], radius)
-            d_vel_start[k] = radius * ws[k]  # velocity at t = 0
+            d_pos[k], vel = LabellingMeasurement._lissajous(t_dither, ws[k], rs[k])
+            d_vel_start[k] = rs[k] * ws[k]  # velocity at t = 0
             d_vel_end[k] = vel[-1]
 
         def moves(n):
@@ -187,15 +227,14 @@ class LabellingMeasurement:
         else:
             raise ValueError("Cannot find galvo moves within the velocity/acceleration limits")
 
-        seg_len = n_move + readout_samples
+        seg_len = n_move + n_dither
         seq = np.empty((n_ch, n_pts * seg_len + tail_samples))
         for i in range(n_pts):
             b = i * seg_len
             seq[:, b:b + n_move] = mv[i]
             seq[:, b + n_move:b + seg_len] = targets[i][:, None] + d_pos
         seq[:, n_pts * seg_len:] = seq[:, n_pts * seg_len - 1][:, None]
-        return seq, n_move, ws / (2 * np.pi * 1e-6)
-
+        return seq, n_move + settle_samples, ws / (2 * np.pi * 1e-6), rs
 
     @staticmethod
     def build_dither_triggers(n_points, n_digital, move_samples, readout_samples, tail_samples=4):
