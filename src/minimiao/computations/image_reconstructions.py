@@ -34,6 +34,7 @@ class ImgRecon:
         # RESOLFT: fixed per-pixel cycle length and per-line padding (flyback)
         self.pixel_cycle_samples = None
         self.pixel_line_pad = 0
+        self.pixel_frame_lead = 0
 
         self.live_counts = []
         self._live_rec = []
@@ -101,13 +102,16 @@ class ImgRecon:
         self._rebuild_expected()
         self.pixel_cycle_samples = None
         self.pixel_line_pad = 0
+        self.pixel_frame_lead = 0
 
-    def set_pixel_cycle(self, cycle_samples: int, line_pad: int = 0) -> None:
+    def set_pixel_cycle(self, cycle_samples: int, line_pad: int = 0, frame_lead: int = 0) -> None:
         """Declare that each pixel is one fixed cycle of ``cycle_samples``
-        samples, with ``line_pad`` extra samples at the end of every line
-        (RESOLFT galvo scan). Call after ``set_point_scan_params``."""
+        samples, with ``line_pad`` extra samples at the end of every line and
+        ``frame_lead`` samples before the first line (RESOLFT galvo scan).
+        Call after ``set_point_scan_params``."""
         self.pixel_cycle_samples = int(cycle_samples)
         self.pixel_line_pad = int(line_pad)
+        self.pixel_frame_lead = int(frame_lead)
 
     def _rebuild_off_gate_cache(self) -> None:
         n = self._switch_off_gate_mask
@@ -172,15 +176,16 @@ class ImgRecon:
         if not c:
             return None
         ny, nx, pad = self.point_scan_n_lines, self.point_scan_n_pixels, self.pixel_line_pad
+        lead = self.pixel_frame_lead
         with self.lock:
             counts = self.live_counts[ind]
-            if counts.size != ny * (nx * c + pad):
+            if counts.size != lead + ny * (nx * c + pad):
                 self.logg.error(f"Count trace length {counts.size} does not match "
-                                f"{ny} x ({nx} x {c} + {pad}) samples")
+                                f"{lead} + {ny} x ({nx} x {c} + {pad}) samples")
                 return None
             # counts[k] holds the photons of trigger sample k-1 (same shift as the gate mask)
             aligned = np.roll(counts, -1)
-        lines = aligned.reshape(ny, nx * c + pad)[:, :nx * c]
+        lines = aligned[lead:].reshape(ny, nx * c + pad)[:, :nx * c]
         return np.ascontiguousarray(np.moveaxis(lines.reshape(ny, nx, c), 2, 0))
 
     @staticmethod

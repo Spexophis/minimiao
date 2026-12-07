@@ -30,6 +30,10 @@ class TriggerSequence:
     resolft_line_settle_tau = 5.0
     resolft_pixel_settle_tau = 0.0
     resolft_line_pad = 0
+    # samples before the first pixel of a RESOLFT frame: move from the frame's end
+    # position (last line) to the first pixel, then hold (so repeated frames in
+    # live video join smoothly and a frame starting from rest settles first)
+    resolft_frame_lead = 0
 
     def _galvo_tau_samples(self, n_tau):
         """``n_tau`` galvo time constants (closed-loop bandwidth model) in samples."""
@@ -253,7 +257,33 @@ class TriggerSequence:
         galvo_sequences[0] += galvo_offset_x
         digital_triggers = np.tile(digital_triggers, self.galvo_scan_pos[pch])
         gates = np.tile(gates, self.galvo_scan_pos[pch])
+        # the last line does not step y to a further line: the frame ends on the last line
+        galvo_sequences[n][-step_up.size:] -= step_up
+        # frame lead-in: move from the frame's end position to the first pixel, then hold
+        lead_x, lead_y = self._frame_lead_in(galvo_sequences[0][-1], galvo_sequences[n][-1],
+                                             galvo_sequences[0][0], galvo_sequences[n][0], line_settle)
+        self.resolft_frame_lead = lead_x.size
+        galvo_sequences[0] = np.concatenate((lead_x, galvo_sequences[0]))
+        galvo_sequences[n] = np.concatenate((lead_y, galvo_sequences[n]))
+        digital_triggers = np.pad(digital_triggers, ((0, 0), (lead_x.size, 0)))
+        gates = np.pad(gates, ((0, 0), (lead_x.size, 0)))
         return digital_triggers, convert_list(galvo_sequences, self.galvo_fast_axis), dig_chs, gv_chs, pos, gates, dwl
+
+    def _frame_lead_in(self, x0, y0, x1, y1, hold):
+        """Minimum-jerk move (x0, y0) -> (x1, y1), at least galvo_return_samples long and
+        lengthened until it is inside the galvo limits, followed by ``hold`` samples at (x1, y1)."""
+        n = max(int(self.galvo_return_samples), 2)
+        for _ in range(40):
+            t = np.arange(n + 1) * 1e6 / self.sample_rate
+            try:
+                mx, _, _ = self.galvo.get_trajectory(t, p0=x0, v0=0, p1=x1, v1=0)
+                my, _, _ = self.galvo.get_trajectory(t, p0=y0, v0=0, p1=y1, v1=0)
+                break
+            except ValueError:
+                n = int(np.ceil(n * 1.2))
+        else:
+            raise ValueError("Cannot fit the frame lead-in move within the galvo limits")
+        return np.r_[mx[1:], np.full(hold, x1)], np.r_[my[1:], np.full(hold, y1)]
 
     def generate_point_scan_2d(self, lasers):
         """Continuous galvo raster: lasers and the APD enable line follow the
