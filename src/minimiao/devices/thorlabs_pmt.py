@@ -21,10 +21,10 @@ From the PMT1000 series user guide (60-0105):
 The SDK exposes one parameter interface for up to six PMTs on a device:
 SetParam / GetParam with the parameter IDs below (gain in %, enable,
 bandwidth in Hz, output offset in V, trip status, gain voltage, serial
-number). New settings are applied with the SDK's position calls
-(SetupPosition + StartPosition, then StatusPosition until ready);
-PreflightPosition runs once after connecting, PostflightPosition before
-closing. Every set value is checked against the range GetParamInfo reports.
+number). As in Thorlabs' PMT2100Test.cpp, every change is applied with
+PreflightPosition, SetupPosition, StartPosition, StatusPosition (while busy)
+and PostflightPosition; TeardownDevice ends the session. Every set value is
+checked against the range GetParamInfo reports.
 
 Config (optional, all keys optional)::
 
@@ -160,7 +160,6 @@ class ThorlabsPMT2100:
         mask = self.connected_mask()
         if mask is not None and not mask & DEVICE_BITS[self.channel]:
             self.logg.error(f"PMT2100: PMT {self.channel} is not connected (mask {mask:#x})")
-        self._check(self._dll.PreflightPosition(), "PreflightPosition")
         self.logg.info(f"PMT2100 connected: device {device} of {n.value}, PMT {self.channel}, "
                        f"serial {self.serial_number()}")
 
@@ -174,8 +173,7 @@ class ThorlabsPMT2100:
             except Exception as e:
                 self.logg.error(f"PMT2100 close: {e}")
         try:
-            self._dll.PostflightPosition()
-            self._dll.TeardownDevice()
+            self._check(self._dll.TeardownDevice(), "TeardownDevice")
         finally:
             self._open = False
             self.logg.info("PMT2100 closed")
@@ -212,19 +210,22 @@ class ThorlabsPMT2100:
             self._apply()
 
     def _apply(self, timeout_s=5.0):
+        """Send the parameters set so far to the device (sequence of PMT2100Test.cpp)."""
+        self._check(self._dll.PreflightPosition(), "PreflightPosition")
         self._check(self._dll.SetupPosition(), "SetupPosition")
         self._check(self._dll.StartPosition(), "StartPosition")
         status = ctypes.c_long(STATUS_BUSY)
         t_end = time.monotonic() + timeout_s
         while True:
             self._check(self._dll.StatusPosition(ctypes.byref(status)), "StatusPosition")
-            if status.value == STATUS_READY:
-                return
-            if status.value == STATUS_ERROR:
-                raise PMT2100Error(f"PMT2100 error while applying settings: {self._last_error()}")
+            if status.value != STATUS_BUSY:
+                break
             if time.monotonic() > t_end:
                 raise PMT2100Error("PMT2100 did not become ready after applying settings")
-            time.sleep(0.01)
+            time.sleep(0.005)
+        self._check(self._dll.PostflightPosition(), "PostflightPosition")
+        if status.value == STATUS_ERROR:
+            raise PMT2100Error(f"PMT2100 error while applying settings: {self._last_error()}")
 
     # ------------------------------------------------------------------ PMT controls
     def set_gain(self, percent):
