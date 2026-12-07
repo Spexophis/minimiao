@@ -84,8 +84,14 @@ class TriggerSequence:
         self.piezo_range = self.piezo_range / self.piezo_conv_factor
         self.piezo_position = self.piezo_position / self.piezo_conv_factor
         self.piezo_start = self.piezo_position - (self.piezo_range / 2)
-        self.piezo_scan_pos = int(np.ceil(safe_divide(self.piezo_range, self.piezo_step)))
+        self.piezo_scan_pos = self._n_piezo_planes()
         self.piezo_scan_positions = self.piezo_start + self.piezo_step * np.arange(self.piezo_scan_pos)
+
+    def _n_piezo_planes(self):
+        """Planes from origin - range/2 to origin + range/2 in piezo steps (both ends included)."""
+        if self.piezo_step <= 0:
+            return 0
+        return int(np.floor(self.piezo_range / self.piezo_step + 1e-9)) + 1
 
     def update_sampling_rate(self, sample_rate=None):
         if sample_rate is not None:
@@ -138,7 +144,7 @@ class TriggerSequence:
                 self.piezo_return_time = piezo_return_time
 
             self.piezo_start = self.piezo_position - (self.piezo_range / 2)
-            self.piezo_scan_pos = int(np.ceil(safe_divide(self.piezo_range, self.piezo_step)))
+            self.piezo_scan_pos = self._n_piezo_planes()
             self.piezo_scan_positions = self.piezo_start + self.piezo_step * np.arange(self.piezo_scan_pos)
         except ValueError:
             for attr, value in original_values.items():

@@ -344,7 +344,7 @@ class ControlPanel(QWidget):
         axis_origins = self.QDoubleSpinBox_stage_z.value()
         axis_lengths = self.QDoubleSpinBox_range_z.value()
         step_sizes = self.QDoubleSpinBox_step_z.value()
-        return [axis_origins], [axis_lengths], [step_sizes]
+        return axis_origins, axis_lengths, step_sizes  # single z axis, in um
 
     @pyqtSlot(bool)
     def set_laser_488_0(self, checked: bool):

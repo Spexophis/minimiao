@@ -23,7 +23,7 @@ class CommandExecutor(QObject):
     sig_set_plots = pyqtSignal(str)
     sig_task_text = pyqtSignal(str)
     sig_dm_cmd_added = pyqtSignal(int)
-    sig_stand_z = pyqtSignal(int)
+    sig_piezo_z = pyqtSignal(float)
 
     def __init__(self, dev, cwd, cmp, path, config, logg=None, cf=None):
         super().__init__()
@@ -69,7 +69,7 @@ class CommandExecutor(QObject):
         self.sig_set_plots.connect(self._set_plots)
         self.sig_task_text.connect(self._show_task_text)
         self.sig_dm_cmd_added.connect(self._select_new_dm_cmd)
-        self.sig_stand_z.connect(self.ctrl_panel.display_stand_z_position)
+        self.sig_piezo_z.connect(self._show_piezo_z)
         self.sig_plt.connect(self.plot_curve)
         # Deformable Mirror
         self.ao_panel.Signal_set_zernike.connect(self.set_zernike)
@@ -405,6 +405,10 @@ class CommandExecutor(QObject):
         if label is not None:
             label.setText(text)
 
+    @pyqtSlot(float)
+    def _show_piezo_z(self, z_um: float):
+        self.ctrl_panel.display_piezo_position(z_um, 2)
+
     @pyqtSlot(int)
     def _select_new_dm_cmd(self, i: int):
         """Add DM command ``i`` to the command list in the AO panel and select it."""
@@ -712,30 +716,36 @@ class CommandExecutor(QObject):
     def prepare_point_scan_3d(self, prefix):
         self._prepare_scan(prefix, resolft=False)
 
-    # Point Scan 3D: z stack with the stand focus drive (stand units), centred on
-    # the current focus; each plane is approached from above (backlash).
-    stack_z_half_range = 1200
-    stack_z_step = 40
-    stack_z_approach = 400
-    stack_z_tolerance = 2  # stand units: a plane is scanned once the stand is this close
-    stack_z_timeout_s = 5.0
+    # Point Scan 3D: z stack with the piezo, through the GUI z range / step (um),
+    # centred on the GUI origin; the piezo returns to the origin afterwards.
+    stack_piezo_settle_s = 0.05  # wait after each piezo move before scanning the plane
 
-    def _move_stand_z_and_wait(self, target: int) -> int:
-        """Move the stand focus (from a worker thread) and wait until it reports the
-        target position. Returns the reached position."""
-        self.devs.dmi.mov_z(int(target))
-        t_end = time.monotonic() + self.stack_z_timeout_s
-        while abs(self.devs.dmi.current_z - target) > self.stack_z_tolerance and time.monotonic() < t_end:
-            time.sleep(0.02)
-            self.devs.dmi.get_z()
-        z = self.devs.dmi.current_z
-        if abs(z - target) > self.stack_z_tolerance:
-            self.logg.error(f"Stand z did not reach {target} (at {z})")
-        self.sig_stand_z.emit(int(z))
-        return z
+    def _piezo_stack_planes(self):
+        """Piezo voltages of the z stack (GUI origin / range / step, um -> V with
+        piezo_conv_factor) and the origin voltage."""
+        self.update_piezo_scanner()
+        volts = np.atleast_1d(np.asarray(self.trg.piezo_scan_positions, dtype=float))
+        if volts.size == 0:
+            raise ValueError("Empty z range: set the piezo range / step")
+        if volts.min() < 0 or volts.max() > 10:
+            raise ValueError(f"Piezo stack {volts.min() * self.trg.piezo_conv_factor:.2f} .. "
+                             f"{volts.max() * self.trg.piezo_conv_factor:.2f} um is outside the piezo range "
+                             f"(0 .. {10 * self.trg.piezo_conv_factor:.0f} um)")
+        return volts, float(self.trg.piezo_position)
+
+    def _move_piezo_and_wait(self, volts: float):
+        """Set the piezo (from a worker thread, between scans) and let it settle."""
+        self.devs.daq.set_piezo_position([float(volts)], [2])
+        time.sleep(self.stack_piezo_settle_s)
+        self.sig_piezo_z.emit(float(volts) * self.trg.piezo_conv_factor)
 
     def point_scan_3d(self):
         tim = time.strftime("%Y%m%d%H%M%S")
+        try:  # plan the stack before anything is switched on
+            volts, origin_v = self._piezo_stack_planes()
+        except Exception as e:
+            self.logg.error(f"Point Scan 3D not started: {e}")
+            return
         prefix = self._next_file_prefix(tim)
         try:
             self.prepare_point_scan(prefix)
@@ -743,34 +753,39 @@ class CommandExecutor(QObject):
             self.logg.error(f"Error preparing point scanning: {e}")
             self.finish_point_scan_3d()  # lasers off, DAQ tasks released
             return
+        conv = self.trg.piezo_conv_factor
         try:
-            cpz = self.devs.dmi.current_z
-            h, st = int(self.stack_z_half_range), int(self.stack_z_step)
-            psl = [cpz - x for x in range(-h, h + 1, st)]   # from cpz + h down to cpz - h
-            self._move_stand_z_and_wait(psl[0] + self.stack_z_approach)
-            data, reached = self.img_stack_iteration(psl)
-            self._move_stand_z_and_wait(cpz)
+            self.logg.info(f"Point Scan 3D: {volts.size} planes, {volts[0] * conv:.3f} .. {volts[-1] * conv:.3f} um")
+            data, ai_means = self.img_stack_iteration(volts)
             tf.imwrite(prefix + "_point_scanning_3d_data.tif", data.astype(np.float32))
-            np.savez(prefix + "_point_scanning_3d_z.npz", planned=np.array(psl), reached=np.array(reached),
-                     start=cpz, pmt_mode=self.ctrl_panel.get_pmt_mode())
+            np.savez(prefix + "_point_scanning_3d_z.npz", z_um=volts * conv, piezo_volts=volts,
+                     origin_um=origin_v * conv, piezo_conv_factor=conv,
+                     ai_channels=np.array(self._detector_readers(positions=True)),
+                     ai_mean_per_plane=ai_means,  # mean of each recorded analog input during each plane
+                     pmt_mode=self.ctrl_panel.get_pmt_mode())
         except Exception as e:
-            self.finish_point_scan_3d()
             self.logg.error(f"Error running point scanning: {e}")
-            return
+        finally:
+            try:
+                self._move_piezo_and_wait(origin_v)
+            except Exception as e:
+                self.logg.error(f"Piezo Error returning to the origin: {e}")
         self.finish_point_scan_3d()
 
-    def img_stack_iteration(self, positions):
-        """Scan one point-scan frame per stand z position: (2 detectors, z, lines, pixels)
-        and the z positions the stand reported."""
-        nz = len(positions)
+    def img_stack_iteration(self, volts):
+        """Scan one point-scan frame per piezo voltage: (2 detectors, z, lines, pixels),
+        and the mean of each recorded analog input per plane."""
+        nz = len(volts)
         imstack = np.zeros((2, nz, self.rec.point_scan_n_lines, self.rec.point_scan_n_pixels), dtype=np.float32)
-        reached = []
-        for n, pos in enumerate(positions):
-            reached.append(self._move_stand_z_and_wait(pos))
+        ai_means = []
+        for n, v in enumerate(volts):
+            self._move_piezo_and_wait(v)
             self.one_scan()
             imstack[0, n] = self.rec.live_rec[0]
             imstack[1, n] = self.rec.live_rec[1]
-        return imstack, reached
+            ad = self.devs.daq.analog_data
+            ai_means.append(np.asarray(ad).mean(axis=-1) if ad is not None else np.array([]))
+        return imstack, np.array(ai_means)
 
     def finish_point_scan_3d(self):
         try:
