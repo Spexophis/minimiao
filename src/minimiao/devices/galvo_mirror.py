@@ -658,34 +658,57 @@ class GalvoWaveform:
                 + "\n".join(f"  [{i + 1}] {e}" for i, e in enumerate(errors))
             )
 
-    def build_scan(self):
+    def build_scan(self, run_in_samps: int = 0, lag_samps: int = 0):
+        """
+        Raster waveforms: per line a ramp up to scan speed, the constant-speed
+        scan (one sample per pixel), and the flyback.
+
+        The mirror follows its command with a lag; at constant speed a first-order
+        servo lags by a fixed time. ``run_in_samps`` adds constant-speed command
+        before the first pixel so the mirror reaches steady tracking, and
+        ``lag_samps`` reads every pixel that many samples later (the command runs
+        on for the same time), so the mirror is on the pixel when it is read.
+        Both 0 gives the plain waveform. The gate keeps one sample per pixel.
+        """
         sr = self.sample_rate_hz
         dt = 1.0 / sr
         dt_us = dt * 1e6
+        run_in_samps, lag_samps = max(int(run_in_samps), 0), max(int(lag_samps), 0)
 
         ramp_samps = int(np.ceil(self.t_ramp_us * 1e-6 * sr))
         scan_samps = int(np.ceil(self.t_scan_us * 1e-6 * sr))
         back_samps = int(np.ceil(self.t_flyback_us * 1e-6 * sr))
+        lead = run_in_samps + lag_samps  # constant-speed samples before the first read pixel
 
         ramp_t = np.arange(ramp_samps) * dt_us
         ramp_curve = 0.5 * self.ramp_acc_v_us2 * ramp_t ** 2
-        offset = self.pixel_sx - ramp_curve[-1]
+        offset = self.pixel_sx - self.scan_velocity_v_us * run_in_samps * dt_us - ramp_curve[-1]
         ramp_curve += offset
-        scan_t = np.arange(scan_samps) * dt_us
+        scan_t = (np.arange(run_in_samps + scan_samps + lag_samps) - run_in_samps) * dt_us
         scan_curve = self.scan_velocity_v_us * scan_t + self.pixel_sx
-        back_t = np.arange(back_samps) * dt_us
-        back_curve, vel, acc = ramp_curve[0] + self.get_trajectory(back_t, p0=scan_curve[-1] - ramp_curve[0], v0=self.scan_velocity_v_us)
+        # flyback: the set time, lengthened if the return would exceed the galvo limits
+        for _ in range(40):
+            back_t = np.arange(back_samps) * dt_us
+            try:
+                back_curve, vel, acc = self.get_trajectory(back_t, p0=scan_curve[-1] - ramp_curve[0],
+                                                           v0=self.scan_velocity_v_us)
+                break
+            except ValueError:
+                back_samps = int(np.ceil(back_samps * 1.2))
+        else:
+            raise ValueError("Cannot fit the line flyback within the galvo limits")
+        back_curve = ramp_curve[0] + back_curve
         one_period_x = np.hstack((ramp_curve, scan_curve, back_curve))
         fast_axis = np.tile(one_period_x, self.n_lines)
 
         step_curve, vel, acc = self.get_trajectory(back_t, p0=self.pixel_vy, v0=0)
-        one_period_y = np.hstack((np.zeros(ramp_samps + scan_samps), step_curve[::-1]))
+        one_period_y = np.hstack((np.zeros(ramp_samps + run_in_samps + scan_samps + lag_samps), step_curve[::-1]))
         slow_axis = (one_period_y + self.pixel_vy * np.arange(self.n_lines)[:, None]).ravel()
         back_curve, vel, acc = self.get_trajectory(back_t, p0=slow_axis[-back_samps], v0=0)
         slow_axis[-back_samps:] = back_curve
         slow_axis += self.pixel_sy
 
-        gate = np.hstack((np.zeros(ramp_samps), np.ones(scan_samps), np.zeros(back_samps)))
+        gate = np.hstack((np.zeros(ramp_samps + lead), np.ones(scan_samps), np.zeros(back_samps)))
         gate_ttl = np.tile(gate, self.n_lines)
 
         return fast_axis, slow_axis, gate_ttl

@@ -18,6 +18,19 @@ class TriggerSequence:
     # False when no PMT is used: its TTL window then does not count towards the
     # pixel cycle and the PMT gate row repeats the APD gate
     pmt_enabled = True
+    # Point scan: compensate the galvo lag (first-order closed loop, bandwidth
+    # galvo.gs.closed_loop_bandwidth_Hz): run at scan speed for run_in_tau time
+    # constants before the first pixel and read each pixel one time constant late.
+    point_scan_lag_compensation = True
+    point_scan_run_in_tau = 4.0
+
+    def _point_scan_lag_samples(self):
+        """(run-in, lag) samples for build_scan; (0, 0) without compensation."""
+        if not self.point_scan_lag_compensation:
+            return 0, 0
+        tau_s = 1.0 / (2 * np.pi * float(self.galvo.gs.closed_loop_bandwidth_Hz))
+        lag = int(round(tau_s * self.sample_rate))
+        return int(round(self.point_scan_run_in_tau * tau_s * self.sample_rate)), lag
 
     def __init__(self, galvo, sample_rate=80e3, logg=None):
         self.galvo = galvo
@@ -221,7 +234,7 @@ class TriggerSequence:
         if len(gv_chs) == 0:
             raise Exception("Error: zero piezo scan step")
         galvo_sequences = [np.empty((0,)) for _ in range(len(gv_chs))]
-        galvo_sequences[0], galvo_sequences[1], gate_ttl = self.galvo.build_scan()
+        galvo_sequences[0], galvo_sequences[1], gate_ttl = self.galvo.build_scan(*self._point_scan_lag_samples())
         digital_channels = list(lasers) + [self.APD_CH]
         digital_triggers = np.array([gate_ttl for _ in digital_channels])
         gates = np.array([gate_ttl, gate_ttl])
@@ -248,7 +261,7 @@ class TriggerSequence:
                 pixel_s = (self.dot_steps[1], self.dot_steps[0])
             self.galvo.set_params(sample_rate_hz=None, start_s=start_s, pixel_s=pixel_s,
                                   pixels_lines=(n_scan, 1), t_ramp_us=None, t_flyback_us=None, t_settle_us=None)
-            fast_axis, slow_axis, gate_ttl = self.galvo.build_scan()
+            fast_axis, slow_axis, gate_ttl = self.galvo.build_scan(*self._point_scan_lag_samples())
             # Y scan: the fast axis drove the Y mirror, swap back to (X, Y)
             galvo_seqs = np.array([fast_axis, slow_axis] if scan_axis == 0 else [slow_axis, fast_axis])
         finally:
