@@ -9,7 +9,7 @@ import time
 import numpy as np
 import pandas as pd
 import tifffile as tf
-from PyQt6.QtCore import QObject, pyqtSlot, pyqtSignal, QTimer
+from PyQt6.QtCore import QObject, QThread, pyqtSlot, pyqtSignal, QTimer
 
 from . import run_threads, logger
 from .utilities import image_processor as ipr
@@ -155,16 +155,28 @@ class CommandExecutor(QObject):
             self.set_piezo_position_z(value_z)
 
     def set_piezo_position_z(self, pos_z):
+        """Move the piezo to ``pos_z`` um (GUI z, resets). Not while a scan or video is
+        running: the DAQ's analog output / input are in use then (error -50103), and the
+        GUI z is used by the next scan anyway."""
+        daq = self.devs.daq
+        if daq.busy():
+            self.logg.warning(f"Piezo not moved to {pos_z:.2f} um now: the DAQ is running a scan or video "
+                              f"(the GUI z is used by the next scan)")
+            return
         try:
-            self.devs.daq.set_piezo_position([pos_z / 10.], [2])
-            QTimer.singleShot(100, lambda: self.update_piezo_display_z())
+            daq.set_piezo_position([pos_z / self.trg.piezo_conv_factor], [2])
+            self.sig_piezo_z.emit(float(pos_z))           # commanded z on the display (any thread)
+            if QThread.currentThread() is self.thread():  # read it back on the GUI thread only
+                QTimer.singleShot(100, self.update_piezo_display_z)
         except Exception as e:
             self.logg.error(f"Piezo Error: {e}")
 
     def update_piezo_display_z(self):
+        if self.devs.daq.busy():  # a scan started meanwhile: its tasks own the analog input
+            return
         try:
-            position = self.devs.daq.get_piezo_position([2])
-            self.ctrl_panel.display_piezo_position(position, 2)
+            volts = self.devs.daq.get_piezo_position([2])   # piezo sensor, 0-10 V
+            self.ctrl_panel.display_piezo_position(volts * self.trg.piezo_conv_factor, 2)  # um, as the GUI z
         except Exception as e:
             self.logg.error(f"Piezo Read Error: {e}")
 

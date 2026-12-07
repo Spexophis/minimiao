@@ -459,6 +459,11 @@ class NIDAQ:
             except AssertionError as ae:
                 self.logg.error("Assertion Error: %s", ae)
 
+    def busy(self) -> bool:
+        """True while a scan / video runs its DAQ tasks (they reserve the analog output
+        and input, so separate piezo / galvo tasks would fail with -50103)."""
+        return any(self._running.values())
+
     def _each_task(self, action):
         """Run ``action(task)`` on every task, one by one. A DAQmx error on one task
         (e.g. -200141, data overwritten) is logged and does not stop the others,
