@@ -23,6 +23,11 @@ try:
 except ImportError:
     from minimiao.devices import slm_proxy
 
+try:
+    from . import vialux_dmd
+except ImportError:
+    from minimiao.devices import vialux_dmd
+
 
 class DeviceManager:
 
@@ -34,6 +39,7 @@ class DeviceManager:
         self.laser = None
         self.slm = None
         self.trg = None
+        self.dmd = None
 
         try:
             self.camera = kinetix_camera_proxy.KinetixCameraProxy(logg=self.logg)
@@ -54,6 +60,11 @@ class DeviceManager:
             self.trg = trigger_box.TriggerBox(logg=self.logg)
         except Exception as e:
             self.logg.error(f"Trigger box init failed: {e}")
+
+        try:
+            self.dmd = vialux_dmd.DMD(logg=self.logg)
+        except Exception as e:
+            self.logg.error(f"DMD init failed: {e}")
 
         self.logg.info("Finish initiating devices")
 
@@ -82,6 +93,12 @@ class DeviceManager:
                 self.trg.close()
             except Exception as e:
                 self.logg.error(f"Trigger box close failed: {e}")
+
+        if self.dmd:
+            try:
+                self.dmd.close()
+            except Exception as e:
+                self.logg.error(f"DMD close failed: {e}")
 
 
 if __name__ == '__main__':

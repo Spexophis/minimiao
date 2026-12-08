@@ -15,6 +15,7 @@ from .computations import slm_calibration as slm_cal
 from . import recording_utils as ru
 from .acquisitions import ACQUISITIONS
 from .devices import trigger_box as tbx
+from .dmd_control import DMDControlMixin
 
 
 def read_spots_csv(path, default_z=0.0, default_intensity=1.0):
@@ -47,10 +48,11 @@ def read_spots_csv(path, default_z=0.0, default_intensity=1.0):
     return spots, names
 
 
-class CommandExecutor(QObject):
+class CommandExecutor(QObject, DMDControlMixin):
     sig_progress = pyqtSignal(str)
     sig_slm_shown = pyqtSignal(int)  # worker thread -> GUI: SLM slot now displayed (slot box)
     sig_trigger_status = pyqtSignal(str)
+    sig_dmd_pattern = pyqtSignal(object)  # any thread -> DMD panel preview
 
     def __init__(self, dev, cwd, cmp, path, logger=None):
         super().__init__()
@@ -60,6 +62,7 @@ class CommandExecutor(QObject):
         self.viewer = self.vw.viewer
         self.hg_panel = self.vw.hg_panel
         self.acq_panel = self.vw.acq_panel
+        self.dmd_panel = self.vw.dmd_panel
         self._fire_thread = None
         self._recording = None  # Acquire-button recording in progress
         self._acq_timer = QTimer(self)  # Acquire with a stack number: stop once all stacks are read
@@ -71,8 +74,7 @@ class CommandExecutor(QObject):
         self.cgh = cmp.cgh
         self.path = path
         self.logg = logger or self.setup_logging()
-        self._set_signal_executions()
-        self._initial_setup()
+        # state first: _initial_setup auto-loads the calibrations into it
         self.task_worker = None
         self._after_task = None
         self.slot_patterns = {}  # SLM memory slot -> (label, uint8 pattern) written this session
@@ -81,6 +83,9 @@ class CommandExecutor(QObject):
         self.calib_file = None  # file the active calibration came from
         self._calib_result = None
         self._calib_abort = threading.Event()  # Esc in a calibration dialog
+        self._dmd_init_state()
+        self._set_signal_executions()
+        self._initial_setup()
 
     @staticmethod
     def setup_logging():
@@ -107,6 +112,8 @@ class CommandExecutor(QObject):
         self.hg_panel.Signal_load_target.connect(self.load_cgh_target)
         self.hg_panel.Signal_pick_spot.connect(self.pick_cgh_spots)
         self.hg_panel.Signal_load_spots.connect(self.load_cgh_spots)
+        # DMD
+        self._dmd_connect()
         self.hg_panel.Signal_compute_cgh.connect(self.compute_cgh_pattern)
         self.hg_panel.Signal_save_pattern.connect(self.save_cgh_pattern)
         self.hg_panel.Signal_calib_generate.connect(self.generate_calibration_holograms)
@@ -132,6 +139,10 @@ class CommandExecutor(QObject):
             self._load_latest_calibration()
         except Exception as e:
             self.logg.error(f"Could not auto-load the camera-SLM calibration: {e}")
+        try:
+            self._dmd_load_latest_calibration()
+        except Exception as e:
+            self.logg.error(f"Could not auto-load the camera-DMD calibration: {e}")
 
     def set_camera_roi(self):
         try:

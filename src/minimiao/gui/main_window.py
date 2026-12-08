@@ -9,9 +9,9 @@ from PyQt6.QtCore import Qt, pyqtSignal
 from PyQt6.QtWidgets import QApplication, QMainWindow, QFileDialog
 
 try:
-    from . import controller_panel, hg_panel, viewer_window, acq_panel, gui_state
+    from . import controller_panel, hg_panel, viewer_window, acq_panel, gui_state, dmd_panel
 except ImportError:
-    from minimiao.gui import controller_panel, hg_panel, viewer_window, acq_panel, gui_state
+    from minimiao.gui import controller_panel, hg_panel, viewer_window, acq_panel, gui_state, dmd_panel
 
 try:
     from . import custom_widgets as cw
@@ -35,6 +35,7 @@ class MainWindow(QMainWindow):
 
     def _panels(self):
         return {"ctrl_panel": self.ctrl_panel, "hg_panel": self.hg_panel, "acq_panel": self.acq_panel,
+                "dmd_panel": self.dmd_panel,
                 "viewer": self.viewer}
 
     def _restore_values(self):
@@ -76,6 +77,12 @@ class MainWindow(QMainWindow):
         self.acq_dock.setWidget(self.acq_panel)
         self.addDockWidget(Qt.DockWidgetArea.RightDockWidgetArea, self.acq_dock)
         self.tabifyDockWidget(self.hg_dock, self.acq_dock)
+
+        self.dmd_panel = dmd_panel.DMDPanel(self.logg)
+        self.dmd_dock = cw.DockWidget("DMD Panel")
+        self.dmd_dock.setWidget(self.dmd_panel)
+        self.addDockWidget(Qt.DockWidgetArea.RightDockWidgetArea, self.dmd_dock)
+        self.tabifyDockWidget(self.acq_dock, self.dmd_dock)
         self.hg_dock.raise_()
 
     def _set_dark_theme(self):
