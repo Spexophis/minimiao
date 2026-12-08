@@ -1164,7 +1164,10 @@ class CommandExecutor(QObject):
     # ------------------------------------------------------------------
     # Objective correction collar calibration (sub-resolution beads)
     # ------------------------------------------------------------------
-    collar_settle_s = 0.3  # wait after each collar move
+    collar_settle_s = 0.3  # wait after the collar has reached its target
+    collar_tolerance = 2  # collar units: target reached
+    collar_move_timeout_s = 60.0  # longest wait for one collar move
+    collar_poll_s = 0.1  # position polling interval while the collar turns
 
     @pyqtSlot(int, int, str)
     def calibrate_collar(self, lo: int, hi: int, detector: str):
@@ -1184,10 +1187,33 @@ class CommandExecutor(QObject):
         self._start_acquisition("Correction Collar Calibration", self._collar_task, 1, "collar_calibration")
 
     def _move_collar(self, pos):
+        """Move the correction collar and wait until it is there: the stand may
+        answer the move command before the collar has finished turning, so the
+        position is polled until it reads the target (within collar_tolerance)
+        twice in a row, then collar_settle_s more. Raises if the collar does not
+        arrive within collar_move_timeout_s (a measurement would be credited to
+        the wrong position)."""
         dmi = self.devs.dmi
-        dmi.mov_corr(int(pos))
+        pos = int(pos)
+        t0 = time.monotonic()
+        dmi.mov_corr(pos)
+        hits = 0
+        while True:
+            try:
+                dmi.get_corr()
+            except Exception as e:  # a partial / late reply: try again
+                self.logg.warning(f"Collar position read: {e}")
+            cur = int(dmi.current_corr)
+            self.sig_corr_pos.emit(cur)
+            hits = hits + 1 if abs(cur - pos) <= self.collar_tolerance else 0
+            if hits >= 2:
+                break
+            if time.monotonic() - t0 > self.collar_move_timeout_s:
+                raise RuntimeError(f"correction collar did not reach {pos} within {self.collar_move_timeout_s:.0f} s "
+                                   f"(at {cur})")
+            time.sleep(self.collar_poll_s)
         time.sleep(self.collar_settle_s)
-        self.sig_corr_pos.emit(int(dmi.current_corr))
+        self.logg.info(f"Collar at {cur} (target {pos}) after {time.monotonic() - t0:.1f} s")
 
     def _collar_task(self):
         lo, hi, det = self._collar_args
