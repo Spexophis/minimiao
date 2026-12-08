@@ -14,7 +14,8 @@ class LeicaDMI:
         self.mid = mid or self.config["Microscope Stand"]["LeicaDMI"]["MotorID"]
         self.cmds = self.config["Microscope Stand"]["LeicaDMI"]["CMD"]
         self.rs232 = self.open_serial()
-        self.corr_max = 9387
+        self.corr_limit = 8000  # physical end of the correction collar (moves beyond are refused)
+        self.corr_max = self.corr_limit
         self.corr_min = 0
         self.current_corr = 0
         self.current_z = 0
@@ -96,7 +97,7 @@ class LeicaDMI:
             corr_max = self._query_int(self.cmds["GET_MAX_POS_MOT_CORR"])
             corr_min = self._query_int(self.cmds["GET_MIN_POS_MOT_CORR"])
             if corr_max is not None and corr_min is not None and corr_min < corr_max:
-                self.corr_min, self.corr_max = corr_min, corr_max
+                self.corr_min, self.corr_max = corr_min, min(corr_max, self.corr_limit)
             else:
                 self.logg.error(f"Correction collar limits not read (min {corr_min}, max {corr_max}); "
                                 f"keeping {self.corr_min} .. {self.corr_max}")
@@ -129,6 +130,10 @@ class LeicaDMI:
         return self.corr_ready.wait(timeout)
 
     def mov_corr(self, pos: int):
+        lo, hi = self.corr_min, min(self.corr_max, self.corr_limit)
+        if not lo <= pos <= hi:
+            self.logg.warning(f"Correction collar {pos} is outside {lo} .. {hi}; moving to the nearest end")
+            pos = int(min(max(pos, lo), hi))
         self.send_command(self.cmds["SET_POS_MOT_CORR"] + self.mid + f" {pos}")
         r = self.read_response(32)
         if r.split()[0] == self.cmds["SET_POS_MOT_CORR"]:

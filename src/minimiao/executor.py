@@ -1224,14 +1224,16 @@ class CommandExecutor(QObject):
             if not dmi.wait_for_corr_init(timeout=60):
                 raise RuntimeError("the correction collar motor is not initialised")
             lo, hi = sorted((int(lo), int(hi)))
-            cmin, cmax = int(dmi.corr_min), int(dmi.corr_max)
+            cmin, cmax = int(dmi.corr_min), int(min(dmi.corr_max, getattr(dmi, "corr_limit", dmi.corr_max)))
             if cmin < cmax and cmin <= int(dmi.current_corr) <= cmax:  # stand limits that make sense
                 if hi < cmin or lo > cmax:
                     raise ValueError(f"Corr Range {lo} .. {hi} is outside the collar range {cmin} .. {cmax}")
                 lo, hi = max(lo, cmin), min(hi, cmax)
             else:
+                limit = int(getattr(dmi, "corr_limit", hi))
                 self.logg.warning(f"Collar limits from the stand ({cmin} .. {cmax}) are not usable; "
-                                  f"using Corr Range {lo} .. {hi} as set")
+                                  f"using Corr Range {lo} .. {min(hi, limit)}")
+                lo, hi = max(lo, 0), min(hi, limit)
             search = correction_collar.CollarSearch(lo, hi)
             volts, origin_v = self._piezo_stack_planes()
         except Exception as e:

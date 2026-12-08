@@ -70,11 +70,11 @@ class ControlPanel(QWidget):
         self.QSpinBox_stand_z = cw.SpinBoxWidget(0, 834710, 100, 434700)
         self.QLCDNumber_stand_z = cw.LCDNumberWidget(0, 6)
         self.QPushButton_stand_z = cw.PushButtonWidget("Get Stand Z")
-        self.QSpinBox_obj_corr = cw.SpinBoxWidget(0, 10000, 1, 4650)
+        self.QSpinBox_obj_corr = cw.SpinBoxWidget(0, 8000, 1, 4650)
         self.QLCDNumber_obj_corr = cw.LCDNumberWidget(0, 5)
         self.QPushButton_obj_corr = cw.PushButtonWidget("Get Obj Corr")
-        self.QSpinBox_corr_from = cw.SpinBoxWidget(0, 10000, 10, 2000)
-        self.QSpinBox_corr_to = cw.SpinBoxWidget(0, 10000, 10, 8000)
+        self.QSpinBox_corr_from = cw.SpinBoxWidget(0, 8000, 10, 2000)
+        self.QSpinBox_corr_to = cw.SpinBoxWidget(0, 8000, 10, 7000)
         self.QPushButton_corr_calibrate = cw.PushButtonWidget("Calib Corr")
         self.QPushButton_corr_calibrate.setToolTip(
             "Correction collar calibration with sub-resolution beads: a confocal z stack (piezo Origin / Range / "
