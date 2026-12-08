@@ -18,7 +18,9 @@ class ControlPanel(QWidget):
     Signal_scan_calibrate = pyqtSignal(float, str)  # grid pitch um, detector "PMT" / "APD"
     Signal_scan_calibration_use = pyqtSignal(bool)
     Signal_stand_z_move = pyqtSignal(int)
+    Signal_stand_z_read = pyqtSignal()
     Signal_obj_corr_move = pyqtSignal(int)
+    Signal_obj_corr_read = pyqtSignal()
     Signal_corr_calibrate = pyqtSignal(int, int, str)  # collar range from, to; detector
     Signal_piezo_move = pyqtSignal(str, float)
     Signal_set_laser = pyqtSignal(list, bool, float)
@@ -67,10 +69,10 @@ class ControlPanel(QWidget):
 
         self.QSpinBox_stand_z = cw.SpinBoxWidget(0, 834710, 100, 434700)
         self.QLCDNumber_stand_z = cw.LCDNumberWidget(0, 6)
-        self.QPushButton_stand_z = cw.PushButtonWidget("Set Stand Z")
+        self.QPushButton_stand_z = cw.PushButtonWidget("Get Stand Z")
         self.QSpinBox_obj_corr = cw.SpinBoxWidget(0, 10000, 1, 4650)
         self.QLCDNumber_obj_corr = cw.LCDNumberWidget(0, 5)
-        self.QPushButton_obj_corr = cw.PushButtonWidget("Set Obj Corr")
+        self.QPushButton_obj_corr = cw.PushButtonWidget("Get Obj Corr")
         self.QSpinBox_corr_from = cw.SpinBoxWidget(0, 10000, 10, 2000)
         self.QSpinBox_corr_to = cw.SpinBoxWidget(0, 10000, 10, 8000)
         self.QPushButton_corr_calibrate = cw.PushButtonWidget("Calib Corr")
@@ -326,8 +328,10 @@ class ControlPanel(QWidget):
         for rb in (self.QRadioButton_laser_405, self.QRadioButton_laser_488_0, self.QRadioButton_laser_488_1):
             rb.toggled.connect(self.update_scan_summary)
         self.QComboBox_pmt_mode.currentIndexChanged.connect(self.update_scan_summary)
-        self.QPushButton_stand_z.clicked.connect(self.set_stand_z)
-        self.QPushButton_obj_corr.clicked.connect(self.set_obj_corr)
+        self.QPushButton_stand_z.clicked.connect(self.get_stand_z)
+        self.QSpinBox_stand_z.valueChanged.connect(self.set_stand_z)
+        self.QPushButton_obj_corr.clicked.connect(self.get_obj_corr)
+        self.QSpinBox_obj_corr.valueChanged.connect(self.set_obj_corr)
         self.QPushButton_corr_calibrate.clicked.connect(self.calibrate_corr)
         self.QDoubleSpinBox_stage_z.valueChanged.connect(self.set_piezo_z)
         self.QPushButton_laser_488_0.clicked.connect(self.set_laser_488_0)
@@ -347,14 +351,14 @@ class ControlPanel(QWidget):
             lambda: self.save_digital_timing_preset("acquisition"))
 
     # ------------------------------------------------------------------
-    # Galvo parameter units. The centre (galvo origin, from the optical
+    # Galvo parameter units. The center (galvo origin, from the optical
     # alignment) is always in volts. Without a scan calibration the other
     # galvo boxes are in volts too; with one they show um: 1 (nominal) V =
     # scale um on both axes.
     # Everything leaving the panel (signals, getters, presets, saved values)
     # stays in volts.
     # ------------------------------------------------------------------
-    _galvo_um = None  # (um per V, centre X V, centre Y V) while the boxes show um
+    _galvo_um = None  # (um per V, center X V, center Y V) while the boxes show um
 
     def _galvo_boxes(self):
         """(box, kind, axis): kind "pos" (origin) or "len" (range, step, offset)."""
@@ -380,7 +384,7 @@ class ControlPanel(QWidget):
             return exact
         kind, axis = self._galvo_kind(box)
         if self._galvo_um is None or kind == "pos":
-            return v  # the centre (galvo origin) is always in volts
+            return v  # the center (galvo origin) is always in volts
         return v / self._galvo_um[0]
 
     def _shown(self, box, volts):
@@ -398,8 +402,8 @@ class ControlPanel(QWidget):
 
     @pyqtSlot(object)
     def set_galvo_units(self, um):
-        """Show the galvo parameters in um (``um`` = (um per V, centre X V,
-        centre Y V) of the scan calibration) or in volts (``um`` None). The
+        """Show the galvo parameters in um (``um`` = (um per V, center X V,
+        center Y V) of the scan calibration) or in volts (``um`` None). The
         values keep their meaning; the galvos do not move."""
         boxes = self._galvo_boxes()
         volts = [self._volts(b) for b, _, _ in boxes]
@@ -493,7 +497,7 @@ class ControlPanel(QWidget):
     def _set_galvo_tooltips(self):
         tips = {
             self.QLabel_galvo_origin: "Galvo position from the optical alignment, always in volts: the galvos go "
-                                      "here when no scan runs, and every scan is centred here.",
+                                      "here when no scan runs, and every scan is centerd here.",
             self.QLabel_galvo_range: "Scan field size (um with the scan calibration).",
             self.QLabel_galvo_step: "Pixel size. Confocal: distance per DAQ sample; RESOLFT: galvo step.",
             self.QLabel_galvo_offset: "RESOLFT: X shift growing line by line, Y shift growing along each line "
@@ -547,6 +551,10 @@ class ControlPanel(QWidget):
         pos_z = self.QSpinBox_stand_z.value()
         self.Signal_stand_z_move.emit(pos_z)
 
+    @pyqtSlot()
+    def get_stand_z(self):
+        self.Signal_stand_z_read.emit()
+
     def display_stand_z_position(self, pos):
         self.QLCDNumber_stand_z.display(pos)
 
@@ -554,6 +562,10 @@ class ControlPanel(QWidget):
     def set_obj_corr(self):
         pos_corr = self.QSpinBox_obj_corr.value()
         self.Signal_obj_corr_move.emit(pos_corr)
+        
+    @pyqtSlot()
+    def get_obj_corr(self):
+        self.Signal_obj_corr_read.emit()
 
     @pyqtSlot()
     def calibrate_corr(self):

@@ -61,7 +61,9 @@ class CommandExecutor(QObject):
         self.sig_cal_status.connect(self.ctrl_panel.set_calibration_status)
         # Stand
         self.ctrl_panel.Signal_stand_z_move.connect(self.set_stand_z_position)
+        self.ctrl_panel.Signal_stand_z_read.connect(self.get_stand_z_position)
         self.ctrl_panel.Signal_obj_corr_move.connect(self.set_obj_corr_position)
+        self.ctrl_panel.Signal_obj_corr_read.connect(self.get_obj_corr_position)
         self.ctrl_panel.Signal_corr_calibrate.connect(self.calibrate_collar)
         self.sig_corr_pos.connect(self.ctrl_panel.display_obj_corr_position)
         # Piezo
@@ -327,6 +329,14 @@ class CommandExecutor(QObject):
         except Exception as e:
             self.logg.error(f"Piezo Error: {e}")
 
+    @pyqtSlot()
+    def get_obj_corr_position(self):
+        try:
+            self.devs.dmi.get_corr()
+            QTimer.singleShot(100, lambda: self.update_obj_corr_display())
+        except Exception as e:
+            self.logg.error(f"Piezo Error: {e}")
+
     def update_obj_corr_display(self):
         try:
             self.ctrl_panel.display_obj_corr_position(self.devs.dmi.current_corr)
@@ -337,6 +347,14 @@ class CommandExecutor(QObject):
     def set_stand_z_position(self, value_z: int):
         try:
             self.devs.dmi.mov_z(value_z)
+            QTimer.singleShot(100, lambda: self.update_stand_z_display())
+        except Exception as e:
+            self.logg.error(f"Piezo Error: {e}")
+
+    @pyqtSlot()
+    def get_stand_z_position(self):
+        try:
+            self.devs.dmi.get_z()
             QTimer.singleShot(100, lambda: self.update_stand_z_display())
         except Exception as e:
             self.logg.error(f"Piezo Error: {e}")
