@@ -13,7 +13,7 @@ import tifffile as tf
 from PyQt6.QtCore import QObject, QThread, pyqtSlot, pyqtSignal, QTimer
 
 from . import run_threads, logger
-from .computations import correction_collar, scan_calibration
+from .computations import correction_collar, focus_finding, scan_calibration
 from .utilities import image_processor as ipr
 
 
@@ -29,6 +29,7 @@ class CommandExecutor(QObject):
     sig_galvo_units = pyqtSignal(object)  # (um per V, centre X, centre Y) or None
     sig_cal_status = pyqtSignal(str)
     sig_corr_pos = pyqtSignal(int)
+    sig_focus_z = pyqtSignal(float)  # new piezo origin (um)
 
     def __init__(self, dev, cwd, cmp, path, config, logg=None, cf=None):
         super().__init__()
@@ -65,6 +66,8 @@ class CommandExecutor(QObject):
         self.ctrl_panel.Signal_obj_corr_move.connect(self.set_obj_corr_position)
         self.ctrl_panel.Signal_obj_corr_read.connect(self.get_obj_corr_position)
         self.ctrl_panel.Signal_corr_calibrate.connect(self.calibrate_collar)
+        self.ctrl_panel.Signal_focus_find.connect(self.find_focus)
+        self.sig_focus_z.connect(self.ctrl_panel.set_piezo_origin)
         self.sig_corr_pos.connect(self.ctrl_panel.display_obj_corr_position)
         # Piezo
         self.ctrl_panel.Signal_piezo_move.connect(self.set_piezo_positions)
@@ -1160,6 +1163,75 @@ class CommandExecutor(QObject):
             self.logg.info("Point scanning image acquired")
         except Exception as e:
             self.logg.error(f"Error stopping point scanning: {e}")
+
+    # ------------------------------------------------------------------
+    # Find Focus: z stack, saved; its focal plane becomes the piezo origin
+    # ------------------------------------------------------------------
+    @pyqtSlot(str)
+    def find_focus(self, detector: str):
+        if self.devs.daq.busy():
+            self.logg.error("Find Focus: stop the live view first")
+            return
+        if detector == "PMT" and self.ctrl_panel.get_pmt_mode() == "None":
+            self.logg.error("Find Focus: the PMT is not used (Detectors: PMT is None)")
+            return
+        self._focus_detector = detector
+        self._start_acquisition("Find Focus", self._focus_task, 1, "find_focus")
+
+    def _focus_task(self):
+        det = self._focus_detector
+        tim = time.strftime("%Y%m%d%H%M%S")
+        prefix = os.path.join(self.path, tim + "_find_focus")
+        try:
+            volts, origin_v = self._piezo_stack_planes()
+        except Exception as e:
+            self.logg.error(f"Find Focus not started: {e}")
+            return
+        conv = self.trg.piezo_conv_factor
+        z_um = volts * conv
+        try:
+            self.prepare_point_scan(prefix)
+        except Exception as e:
+            self.logg.error(f"Find Focus: error preparing the point scan: {e}")
+            self.finish_point_scan_3d()
+            return
+        result = None
+        try:
+            self.logg.info(f"Find Focus: {volts.size} planes, {z_um[0]:.3f} .. {z_um[-1]:.3f} um, {det} image")
+            data, ai_means = self.img_stack_iteration(volts)
+            tf.imwrite(prefix + "_3d_data.tif", data.astype(np.float32))  # (APD, PMT; z, y, x)
+            stack = data[self.CAL_DETECTOR_SLOT[det]]
+            result = focus_finding.find_focus(stack, z_um)
+            np.savez(prefix + "_z.npz", z_um=z_um, piezo_volts=volts, origin_um=origin_v * conv,
+                     piezo_conv_factor=conv, ai_channels=np.array(self._detector_readers(positions=True)),
+                     ai_mean_per_plane=ai_means, pmt_mode=self.ctrl_panel.get_pmt_mode(), detector=det,
+                     focus_um=result["z_um"], focus_signal_um=result["z_signal_um"],
+                     normalized_variance=result["normalized_variance"], signal=result["signal"])
+            try:
+                focus_finding.plot_focus(result, stack, z_um, prefix + ".png", f"Find Focus ({det})")
+            except Exception as e:
+                self.logg.error(f"Find Focus: plot not written: {e}")
+        except Exception as e:
+            self.logg.error(f"Find Focus: {e}")
+        finally:
+            self.finish_point_scan_3d()  # lasers off, piezo back to the (old) origin
+        if result is None:
+            return
+        z_best = float(result["z_um"])
+        if result["plane"] in (0, len(z_um) - 1):
+            self.logg.warning(f"Find Focus: no focus inside the stack ({z_um[0]:.2f} .. {z_um[-1]:.2f} um; sharpest "
+                              f"at its end, {z_best:.2f} um) - piezo origin unchanged ({origin_v * conv:.3f} um). "
+                              f"Increase Range or move Origin and run Find Focus again.")
+            return
+        if result["at_edge"]:
+            self.logg.warning(f"Find Focus: focus {z_best:.3f} um, but an end of the stack is still nearly as "
+                              f"sharp - check, or run Find Focus again around the new origin")
+        if abs(result["z_signal_um"] - z_best) > 2 * abs(float(np.median(np.diff(z_um)))) if z_um.size > 1 else False:
+            self.logg.warning(f"Find Focus: contrast and brightness disagree ({z_best:.3f} vs "
+                              f"{result['z_signal_um']:.3f} um); using the contrast maximum")
+        self.logg.info(f"Find Focus: focal plane {z_best:.3f} um (was {origin_v * conv:.3f} um); piezo origin set "
+                       f"there. Stack: {prefix}_3d_data.tif, plot: {prefix}.png")
+        self.sig_focus_z.emit(z_best)  # GUI piezo origin -> moves the piezo
 
     # ------------------------------------------------------------------
     # Objective correction collar calibration (sub-resolution beads)

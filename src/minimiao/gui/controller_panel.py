@@ -22,6 +22,7 @@ class ControlPanel(QWidget):
     Signal_obj_corr_move = pyqtSignal(int)
     Signal_obj_corr_read = pyqtSignal()
     Signal_corr_calibrate = pyqtSignal(int, int, str)  # collar range from, to; detector
+    Signal_focus_find = pyqtSignal(str)  # detector
     Signal_piezo_move = pyqtSignal(str, float)
     Signal_set_laser = pyqtSignal(list, bool, float)
     Signal_pmt_enable = pyqtSignal(bool, float, float, float)  # on, gain %, bandwidth Hz, offset V
@@ -87,6 +88,9 @@ class ControlPanel(QWidget):
         self.QDoubleSpinBox_range_z = cw.DoubleSpinBoxWidget(0, 50, 0.001, 4, 4.80)
         self.QDoubleSpinBox_piezo_return_time = cw.DoubleSpinBoxWidget(0, 50, 0.01, 2, 0.05)
         self.QPushButton_focus_finding = cw.PushButtonWidget('Find Focus')
+        self.QPushButton_focus_finding.setToolTip(
+            "z stack (piezo Origin / Range / Step, current galvo field), saved; the focal plane of the Calib "
+            "Detector image becomes the piezo Origin")
 
         piezo_scroll_layout.addWidget(cw.LabelWidget(str('Piezo')), 0, 0)
         piezo_scroll_layout.addWidget(cw.FrameWidget(), 1, 0, 1, 2)
@@ -333,6 +337,7 @@ class ControlPanel(QWidget):
         self.QPushButton_obj_corr.clicked.connect(self.get_obj_corr)
         self.QSpinBox_obj_corr.valueChanged.connect(self.set_obj_corr)
         self.QPushButton_corr_calibrate.clicked.connect(self.calibrate_corr)
+        self.QPushButton_focus_finding.clicked.connect(self.find_focus)
         self.QDoubleSpinBox_stage_z.valueChanged.connect(self.set_piezo_z)
         self.QPushButton_laser_488_0.clicked.connect(self.set_laser_488_0)
         self.QPushButton_laser_488_1.clicked.connect(self.set_laser_488_1)
@@ -578,6 +583,15 @@ class ControlPanel(QWidget):
     @pyqtSlot(float)
     def set_piezo_z(self, pos_z: float):
         self.Signal_piezo_move.emit("z", pos_z)
+
+    @pyqtSlot()
+    def find_focus(self):
+        self.Signal_focus_find.emit(self.QComboBox_cal_detector.currentText())
+
+    @pyqtSlot(float)
+    def set_piezo_origin(self, z_um: float):
+        """Set the piezo Origin (um); this moves the piezo there."""
+        self.QDoubleSpinBox_stage_z.setValue(z_um)
 
     def get_piezo_positions(self):
         return self.QDoubleSpinBox_stage_z.value()
