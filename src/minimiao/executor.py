@@ -1223,7 +1223,15 @@ class CommandExecutor(QObject):
         try:
             if not dmi.wait_for_corr_init(timeout=60):
                 raise RuntimeError("the correction collar motor is not initialised")
-            lo, hi = max(lo, int(dmi.corr_min)), min(hi, int(dmi.corr_max))
+            lo, hi = sorted((int(lo), int(hi)))
+            cmin, cmax = int(dmi.corr_min), int(dmi.corr_max)
+            if cmin < cmax and cmin <= int(dmi.current_corr) <= cmax:  # stand limits that make sense
+                if hi < cmin or lo > cmax:
+                    raise ValueError(f"Corr Range {lo} .. {hi} is outside the collar range {cmin} .. {cmax}")
+                lo, hi = max(lo, cmin), min(hi, cmax)
+            else:
+                self.logg.warning(f"Collar limits from the stand ({cmin} .. {cmax}) are not usable; "
+                                  f"using Corr Range {lo} .. {hi} as set")
             search = correction_collar.CollarSearch(lo, hi)
             volts, origin_v = self._piezo_stack_planes()
         except Exception as e:
@@ -1240,7 +1248,8 @@ class CommandExecutor(QObject):
             return
         x_axis, y_axis, x_name, x_unit, _, _ = self.trg.display_axes
         unit = x_unit if x_unit == "um" else f"{x_unit} (no scan calibration)"
-        self.logg.info(f"Collar calibration: collar {lo} .. {hi}, {volts.size} planes per stack, {det} image")
+        self.logg.info(f"Collar calibration: collar {lo} .. {hi} (stand limits {dmi.corr_min} .. {dmi.corr_max}, "
+                       f"now at {corr0}), {volts.size} planes per stack, {det} image")
         best = None
         k = 0
         try:
