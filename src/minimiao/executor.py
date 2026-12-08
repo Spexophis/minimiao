@@ -967,6 +967,7 @@ class CommandExecutor(QObject):
             self.devs.daq.stop_triggers()
             self.lasers_off()
             self.reset_galvo_positions()
+            self.reset_piezo_positions()
             self.logg.info("RESOLFT scanning image acquired")
         except Exception as e:
             self.logg.error(f"Error stopping RESOLFT scanning: {e}")
@@ -1027,9 +1028,7 @@ class CommandExecutor(QObject):
             self.devs.daq.stop_triggers()
             self.lasers_off()
             self.reset_galvo_positions()
-            # piezo back to the GUI z origin (it is part of the scan waveform)
-            self.devs.daq.set_piezo_position([float(self.trg.piezo_position)], [2])
-            self.sig_piezo_z.emit(float(self.trg.piezo_position) * self.trg.piezo_conv_factor)
+            self.reset_piezo_positions()  # the piezo is part of the scan waveform: back to the GUI z
             self.logg.info("PSF section acquired")
         except Exception as e:
             self.logg.error(f"Error stopping PSF section scanning: {e}")
@@ -1067,6 +1066,7 @@ class CommandExecutor(QObject):
             self.devs.daq.stop_triggers()
             self.lasers_off()
             self.reset_galvo_positions()
+            self.reset_piezo_positions()
             self.logg.info("Point scanning image acquired")
         except Exception as e:
             self.logg.error(f"Error stopping point scanning: {e}")
@@ -1156,6 +1156,7 @@ class CommandExecutor(QObject):
             self.devs.daq.stop_triggers()
             self.lasers_off()
             self.reset_galvo_positions()
+            self.reset_piezo_positions()
             self.logg.info("Point scanning image acquired")
         except Exception as e:
             self.logg.error(f"Error stopping point scanning: {e}")
@@ -1429,6 +1430,7 @@ class CommandExecutor(QObject):
             self._labelling_stop_daq()
             self.lasers_off()
             self.reset_galvo_positions()
+            self.reset_piezo_positions()
         except Exception as e:
             self.logg.error(f"Error stopping labelling measurement: {e}")
 
