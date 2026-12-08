@@ -375,12 +375,12 @@ class CommandExecutor(QObject):
             self.set_piezo_position_z(value_z)
 
     def set_piezo_position_z(self, pos_z):
-        """Move the piezo to ``pos_z`` um (GUI z, resets). Not while a scan or video is
-        running: the DAQ's analog output / input are in use then (error -50103), and the
-        GUI z is used by the next scan anyway."""
+        """Move the piezo to ``pos_z`` um (GUI z, resets). During live video the
+        piezo moves inside the running scan (the DAQ rewrites the live waveform);
+        during an acquisition it does not (the GUI z is used by the next scan)."""
         daq = self.devs.daq
-        if daq.busy():
-            self.logg.warning(f"Piezo not moved to {pos_z:.2f} um now: the DAQ is running a scan or video "
+        if not daq.piezo_movable():
+            self.logg.warning(f"Piezo not moved to {pos_z:.2f} um now: an acquisition is running "
                               f"(the GUI z is used by the next scan)")
             return
         try:

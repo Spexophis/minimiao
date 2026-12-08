@@ -8,7 +8,7 @@ import warnings
 
 import nidaqmx
 import numpy as np
-from nidaqmx.constants import Signal, Edge, AcquisitionType, LineGrouping, WAIT_INFINITELY, \
+from nidaqmx.constants import Signal, Edge, AcquisitionType, LineGrouping, WAIT_INFINITELY, WriteRelativeTo, \
     DataTransferActiveTransferMode, READ_ALL_AVAILABLE
 from nidaqmx.error_codes import DAQmxWarnings
 from nidaqmx.stream_readers import AnalogSingleChannelReader, AnalogMultiChannelReader, CounterReader
@@ -40,6 +40,10 @@ class NIDAQ:
         self.analog_data = None
         self.galvo_channels = ["Dev1/ao0", "Dev1/ao1"]
         self.piezo_channels = ["Dev1/ao2"]
+        self.piezo_index = 2  # index of the piezo in analog_output_channels
+        self.piezo_v = None  # last piezo command (V)
+        self._ao_seq = None  # waveform and channels of the analog output task
+        self._ao_channels = []
         self.digital_output_channels = ["Dev1/port0/line0", "Dev1/port0/line1", "Dev1/port0/line2",
                                         "Dev1/port0/line3", "Dev1/port0/line4", "Dev1/port0/line5"]
         self.apd_counter = ("/Dev1/ctr0", "/Dev1/PFI0")  # (counter, input terminal)
@@ -134,11 +138,15 @@ class NIDAQ:
         if len(pos) != len(indices):
             self.logg.error("WARNING: Length of pos and indices differ, skipping piezo position update.")
             return
+        if self._piezo_live(pos, indices):
+            return
         try:
             with nidaqmx.Task() as task:
                 for ind in indices:
                     task.ao_channels.add_ao_voltage_chan(self.analog_output_channels[ind], min_val=0., max_val=10.)
                 task.write(pos)
+                if self.piezo_index in indices:
+                    self.piezo_v = float(pos[list(indices).index(self.piezo_index)])
                 task.wait_until_done(WAIT_INFINITELY)
                 task.stop()
         except nidaqmx.DaqWarning as e:
@@ -148,6 +156,42 @@ class NIDAQ:
                     e.error_code)
             except AssertionError as ae:
                 self.logg.error("Assertion Error: %s", ae)
+
+    def piezo_movable(self) -> bool:
+        """True if the piezo can be moved now: no scan running, or a live scan
+        that carries the piezo in its analog output (see _piezo_live)."""
+        return not self.busy() or (self._running.get("analog_out", False)
+                                   and self.mode == AcquisitionType.CONTINUOUS
+                                   and self.piezo_index in self._ao_channels)
+
+    def _piezo_live(self, pos, indices):
+        """While a live (continuous) scan runs, its analog output task owns the
+        card's analog outputs, so the piezo cannot get a task of its own
+        (-50103). Live scans carry the piezo (ao2) in their waveform; a new
+        piezo value rewrites that running buffer: the galvo rows stay the same
+        (no glitch), the piezo row moves by the change (a constant row takes the
+        new value; a PSF section's z sweep shifts with it). Takes effect within
+        one frame. Returns True when done this way."""
+        if not (self._running.get("analog_out", False) and self.mode == AcquisitionType.CONTINUOUS):
+            return False
+        if self.piezo_index not in indices or self.piezo_index not in self._ao_channels or self._ao_seq is None:
+            return False
+        new = float(pos[list(indices).index(self.piezo_index)])
+        row = self._ao_channels.index(self.piezo_index)
+        old = self.piezo_v if self.piezo_v is not None else float(np.median(self._ao_seq[row]))
+        seq = np.array(self._ao_seq, dtype=np.float64, copy=True)
+        seq[row] = np.clip(seq[row] + (new - old), 0.0, 10.0)
+        task = self.tasks["analog_out"]
+        try:
+            task.out_stream.relative_to = WriteRelativeTo.FIRST_SAMPLE
+            task.out_stream.offset = 0
+            task.write(np.ascontiguousarray(seq), auto_start=False)
+        except Exception as e:
+            self.logg.error(f"Piezo not moved during the live scan ({e}); stop and restart the live view")
+            return True
+        self._ao_seq = seq
+        self.piezo_v = new
+        return True
 
     def get_piezo_position(self, indices=None):
         if indices is None:
@@ -177,6 +221,15 @@ class NIDAQ:
         if n_channels != len(analog_channels):
             self.logg.error("WARNING: Length of n_channels and indices differ, skipping piezo sequences update.")
             return
+        analog_channels = list(analog_channels)
+        if (self.mode == AcquisitionType.CONTINUOUS and self.piezo_index not in analog_channels
+                and self.piezo_v is not None):
+            # live scans carry the piezo at its current value, so it can move during the scan
+            seq = np.atleast_2d(np.asarray(analog_sequences, dtype=np.float64))
+            analog_sequences = np.vstack((seq, np.full((1, n_samples), self.piezo_v)))
+            analog_channels.append(self.piezo_index)
+        self._ao_seq = np.atleast_2d(np.asarray(analog_sequences, dtype=np.float64))
+        self._ao_channels = analog_channels
         try:
             self.tasks["analog_out"] = nidaqmx.Task("analog_out")
             for analog_channel in analog_channels:
@@ -498,6 +551,7 @@ class NIDAQ:
         for key in ("analog_out", "analog_in", "digital_out"):
             if self._active[key]:
                 self.tasks[key] = None
+        self._ao_seq, self._ao_channels = None, []
         if self._active["analog_in"]:
             self.analog_reader = None
         if self._active["photon_counters"]:
