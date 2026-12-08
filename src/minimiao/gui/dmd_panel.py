@@ -27,6 +27,7 @@ class DMDPanel(QWidget):
     Signal_dmd_orientation = pyqtSignal(bool, bool)  # upside down, invert
     # spots -> patterns
     Signal_dmd_compute = pyqtSignal(str, float)   # mode, spot radius (DMD px)
+    Signal_dmd_match = pyqtSignal(float)          # spot radius: same spots / slots as the holograms
     # calibration
     Signal_dmd_calib_auto = pyqtSignal(dict)
     Signal_dmd_calib_load = pyqtSignal()
@@ -60,6 +61,7 @@ class DMDPanel(QWidget):
         self.QComboBox_DMD_Mode = cw.ComboBoxWidget(list_items=["Sequential", "Simultaneous", "Hybrid"])
         self.QComboBox_DMD_Mode.setCurrentText("Simultaneous")
         self.QPushButton_DMD_Compute = cw.PushButtonWidget('Spots -> DMD')
+        self.QPushButton_DMD_Match = cw.PushButtonWidget('Match Holograms')
         self.QLabel_DMD_Status = cw.LabelWidget('DMD: -')
         self.QLabel_DMD_Status.setWordWrap(True)
 
@@ -81,7 +83,9 @@ class DMDPanel(QWidget):
         g.addWidget(self.QComboBox_DMD_Mode, 9, 1)
         g.addWidget(self.QPushButton_DMD_Compute, 10, 0)
         g.addWidget(cw.LabelWidget('picked spots -> DMD slots 1..N'), 10, 1, 1, 2)
-        g.addWidget(self.QLabel_DMD_Status, 11, 0, 1, 3)
+        g.addWidget(self.QPushButton_DMD_Match, 11, 0)
+        g.addWidget(cw.LabelWidget('same spots as SLM slots 1..N (last Compute CGH)'), 11, 1, 1, 2)
+        g.addWidget(self.QLabel_DMD_Status, 12, 0, 1, 3)
         hl = QHBoxLayout(group)
         hl.addWidget(area)
         return group
@@ -148,6 +152,7 @@ class DMDPanel(QWidget):
             b.clicked.connect(lambda: self.Signal_dmd_orientation.emit(*self.get_orientation()))
         self.QPushButton_DMD_Compute.clicked.connect(
             lambda: self.Signal_dmd_compute.emit(self.QComboBox_DMD_Mode.currentText(), self.get_spot_radius()))
+        self.QPushButton_DMD_Match.clicked.connect(lambda: self.Signal_dmd_match.emit(self.get_spot_radius()))
         self.QPushButton_DMD_Calib_Auto.clicked.connect(
             lambda: self.Signal_dmd_calib_auto.emit(self.get_calibration_settings()))
         self.QPushButton_DMD_Calib_Load.clicked.connect(self.Signal_dmd_calib_load.emit)

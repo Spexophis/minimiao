@@ -223,6 +223,7 @@ class CGH:
                     continue
                 holograms.append({"label": f"spot {i}", "spots": [i], "pattern": pattern})
         self.holograms = holograms
+        self.holograms_spots_xy = [tuple(float(v) for v in sp) for sp in self.spots_xy]  # positions they were made for
         f = self.hologram_lens_f()
         self.holograms_lens = {"lens_in_holograms": f is not None, "f_fresnel_m": f}
         self.phase_slm = holograms[0]["pattern"] if holograms else None

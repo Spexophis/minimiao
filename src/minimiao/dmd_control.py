@@ -45,6 +45,7 @@ class DMDControlMixin:
         p.Signal_dmd_all.connect(self.dmd_all)
         p.Signal_dmd_orientation.connect(self.dmd_set_orientation)
         p.Signal_dmd_compute.connect(self.dmd_compute_patterns)
+        p.Signal_dmd_match.connect(self.dmd_match_holograms)
         p.Signal_dmd_calib_auto.connect(self.dmd_auto_calibration)
         p.Signal_dmd_calib_load.connect(self.dmd_load_calibration)
         p.Signal_dmd_calib_check.connect(self.dmd_check_spots)
@@ -193,6 +194,42 @@ class DMDControlMixin:
         self.dmd_panel.QSpinBox_DMD_Slot.setValue(self.DMD_FIRST_SLOT)
         self.dmd_panel.set_status(f"{mode}: {len(slots)} pattern(s) in slots {self.DMD_FIRST_SLOT}.."
                                   f"{self.DMD_FIRST_SLOT + len(slots) - 1}, radius {radius:g} px; slot 1 displayed")
+
+    @pyqtSlot(float)
+    def dmd_match_holograms(self, radius):
+        """DMD patterns that project the same focal spots, at the same positions, as the holograms of
+        the last Compute CGH: DMD slot k gets the spots of SLM slot k (same label / order)."""
+        if self._dmd() is None or self._dmd_task_busy():
+            return
+        holograms = getattr(self.cgh, "holograms", None) or []
+        spots = getattr(self.cgh, "holograms_spots_xy", None)
+        if not holograms or not spots:
+            self.logg.error("Match Holograms: no holograms (run Compute CGH first)")
+            return
+        if self.dmd_affine is None:
+            self._show_calib_outcome("Match Holograms: no DMD calibration", "Run DMD Auto Calibrate (or Load Calib) first.")
+            return
+        for msg in self._dmd_calibration_mismatches():
+            self.logg.warning(f"DMD calibration mismatch: {msg}; spot positions will be wrong")
+        if any(abs(z) > 1e-9 for _, _, z, _ in spots):
+            self.logg.warning("Match Holograms: some spots have z != 0; the DMD projects them in the image plane only")
+        pats, outside = dmdp.patterns_like_holograms(holograms, spots, self.dmd_affine, self.dmd_shape, radius)
+        for i in outside:
+            self.logg.warning(f"Match Holograms: spot {i} ({spots[i][0]:.0f}, {spots[i][1]:.0f}) maps outside "
+                              f"the DMD; left out of its patterns")
+        for k in [k for k in self.dmd_patterns if k >= self.DMD_FIRST_SLOT]:
+            del self.dmd_patterns[k]
+        for k, (label, pat) in enumerate(pats, start=self.DMD_FIRST_SLOT):
+            self.dmd_patterns[k] = (label, pat)
+            self.logg.info(f"DMD slot {k} = SLM slot {k}: {label}")
+        try:
+            self._dmd_project(pats[0][1])
+        except Exception as e:
+            self.logg.error(f"DMD display: {e}")
+        self.dmd_panel.QSpinBox_DMD_Slot.setValue(self.DMD_FIRST_SLOT)
+        last = self.DMD_FIRST_SLOT + len(pats) - 1
+        self.dmd_panel.set_status(f"Matched {len(pats)} hologram(s): DMD slots {self.DMD_FIRST_SLOT}..{last} = "
+                                  f"SLM slots {self.DMD_FIRST_SLOT}..{last}, radius {radius:g} px; slot 1 displayed")
 
     # ---- calibration ----------------------------------------------------------------
     def _dmd_calib_prepare(self):

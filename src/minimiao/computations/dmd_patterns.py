@@ -43,6 +43,27 @@ def disks(shape, pts, radius):
     return img
 
 
+def patterns_like_holograms(holograms, spots_xy, M, shape, radius):
+    """
+    One DMD pattern per hologram, projecting the same focal spots at the same sample positions.
+
+    holograms : list of {"label", "spots": [spot indices], ...} as from CGH compute_holograms
+                (list position i = SLM slot 1 + i)
+    spots_xy  : the spots the holograms were computed for, [(x, y, z_um, intensity)] camera px
+    M         : 2x3 camera -> DMD affine (the DMD calibration)
+    Returns (list of (label, bool pattern), list of spot indices that fall outside the DMD).
+    The DMD is in an image plane: z and intensity are not represented (a spot is on or off).
+    """
+    cam = np.array([[x, y] for x, y, *_ in spots_xy], dtype=float).reshape(-1, 2)
+    pts = cal.cam_to_holo(M, cam)
+    ok = inside(shape, pts)
+    out = []
+    for h in holograms:
+        idx = [i for i in h["spots"] if 0 <= i < len(pts) and ok[i]]
+        out.append((h["label"], disks(shape, pts[idx], radius)))
+    return out, [int(i) for i in np.flatnonzero(~ok)]
+
+
 def inside(shape, pts, margin=0):
     """Mask of (x, y) DMD points that lie inside the DMD with `margin` px to spare."""
     h, w = shape
