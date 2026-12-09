@@ -109,29 +109,113 @@ class ALPError(RuntimeError):
         super().__init__(f"{call} failed: {code} {ALP_ERRORS.get(code, 'unknown error')}")
 
 
-def _find_dll(api: str = "4.3") -> str:
+DLL_NAMES = {"4.1": "alpD41.dll", "4.2": "alpV42.dll", "4.3": "alp4395.dll", "4.4": "Alp44.dll"}
+DLL_ENV = "MINIMIAO_ALP_DLL"  # optional: full path of the 64-bit ALP dll (or of its folder)
+
+
+def dll_machine(path: str) -> str:
+    """'x64', 'x86' or 'unknown/<code>' from the PE header of a dll (no loading)."""
+    import struct
+    with open(path, "rb") as f:
+        head = f.read(4096)
+    if head[:2] != b"MZ":
+        return "not a dll"
+    off = struct.unpack_from("<I", head, 0x3C)[0]
+    if head[off:off + 4] != b"PE\0\0":
+        return "not a dll"
+    m = struct.unpack_from("<H", head, off + 4)[0]
+    return {0x8664: "x64", 0x14C: "x86", 0xAA64: "arm64"}.get(m, f"unknown/{m:#x}")
+
+
+def _candidates(api: str, dll_path: Optional[str] = None) -> list:
+    """Paths to try, in order. The ALP install has a 32-bit dll in '<API folder>' and the 64-bit dll
+    with the SAME name in '<API folder>\\x64' (as ALP4lib expects); a 32-bit one is never loaded."""
+    name = DLL_NAMES[api]
+    out = []
+
+    def add(p):
+        if not p:
+            return
+        p = os.path.normpath(p)
+        if os.path.isdir(p):
+            out.extend([os.path.join(p, "x64", name), os.path.join(p, name)])
+        else:
+            out.append(p)
+            d, n = os.path.split(p)          # given the 32-bit copy: also try its x64 sibling
+            if os.path.basename(d).lower() != "x64":
+                out.append(os.path.join(d, "x64", n))
+
+    add(dll_path)
+    add(os.environ.get(DLL_ENV))
+    roots = []
+    try:
+        import winreg
+        for view in (winreg.KEY_WOW64_64KEY, winreg.KEY_WOW64_32KEY):
+            try:
+                with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, rf"SOFTWARE\ViALUX\ALP-{api}", 0,
+                                    winreg.KEY_READ | view) as k:
+                    roots.append(winreg.QueryValueEx(k, "Path")[0])
+            except OSError:
+                pass
+    except ImportError:
+        pass
+    for pf in (os.environ.get("ProgramFiles", r"C:\Program Files"), os.environ.get("ProgramFiles(x86)", "")):
+        if pf:
+            roots.append(os.path.join(pf, f"ALP-{api}"))
+    for root in roots:
+        for api_dir in (f"ALP-{api} high-speed API", f"ALP-{api} API"):
+            out.append(os.path.join(root, api_dir, "x64", name))
+    seen, uniq = set(), []
+    for p in out:
+        if p.lower() not in seen:
+            seen.add(p.lower())
+            uniq.append(p)
+    return uniq
+
+
+def _find_dll(api: str = "4.3", dll_path: Optional[str] = None) -> str:
+    """First existing 64-bit ALP dll among the candidates; a clear error listing what was found otherwise."""
     if platform.system() != "Windows":
         raise OSError("ViALUX ALP API is Windows-only")
     if ct.sizeof(ct.c_void_p) != 8:
         raise OSError("Use 64-bit Python")
-    names = {"4.3": "alp4395.dll", "4.2": "alpV42.dll"}
-    roots = []
-    try:
-        import winreg
-        with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, rf"SOFTWARE\ViALUX\ALP-{api}") as k:
-            roots.append(winreg.QueryValueEx(k, "Path")[0])
-    except OSError:
-        pass
-    roots.append(rf"C:\Program Files\ALP-{api}")
-    for root in roots:
-        p = os.path.join(root, f"ALP-{api} high-speed API", "x64", names[api])
-        if os.path.isfile(p):
+    if api not in DLL_NAMES:
+        raise ValueError(f"Unknown ALP API version {api!r}; known: {', '.join(DLL_NAMES)}")
+    tried = []
+    for p in _candidates(api, dll_path):
+        if not os.path.isfile(p):
+            tried.append(f"{p} (missing)")
+            continue
+        try:
+            kind = dll_machine(p)
+        except OSError as e:
+            tried.append(f"{p} (unreadable: {e})")
+            continue
+        if kind == "x64":
             return p
-    raise FileNotFoundError(f"{names[api]} not found; pass dll_path=... explicitly")
+        tried.append(f"{p} ({kind}: cannot be loaded into 64-bit Python)")
+    raise FileNotFoundError(f"No 64-bit {DLL_NAMES[api]} found. Install the ViALUX ALP-{api} package, or set "
+                            f"{DLL_ENV} to the x64 dll. Tried:\n  " + "\n  ".join(tried))
 
 
 def _load_lib(dll_path: str):
-    lib = ct.CDLL(dll_path)
+    folder = os.path.dirname(os.path.abspath(dll_path))
+    if hasattr(os, "add_dll_directory"):          # dependencies of the ALP dll live next to it
+        try:
+            os.add_dll_directory(folder)
+        except OSError:
+            pass
+    try:
+        lib = ct.CDLL(dll_path)
+    except OSError as e:
+        try:
+            kind = dll_machine(dll_path)
+        except OSError:
+            kind = "unreadable"
+        raise OSError(f"Cannot load {dll_path} ({kind}) into {8 * ct.sizeof(ct.c_void_p)}-bit Python: {e}. "
+                      + ("The dll itself is 64-bit, so a dll it depends on is missing or 32-bit: reinstall the "
+                         "ViALUX ALP package / USB driver and the Microsoft Visual C++ runtime."
+                         if kind == "x64" else f"Use the 64-bit dll (in the 'x64' folder) or set {DLL_ENV}.")) from e
     L, U, pL, pU, vp = ct.c_long, ct.c_ulong, ct.POINTER(ct.c_long), ct.POINTER(ct.c_ulong), ct.c_void_p
     sig = {
         "AlpDevAlloc": [L, L, pU],
@@ -171,13 +255,15 @@ class DMDSequence:
 class DMD:
     def __init__(self, dll_path: Optional[str] = None, device_num: int = 0, api: str = "4.3", logg=None):
         self.logg = logg or logger.setup_logging()
-        self._lib = _load_lib(dll_path or _find_dll(api))
+        self.dll_path = _find_dll(api, dll_path)
+        self._lib = _load_lib(self.dll_path)
         self._id = ct.c_ulong(0)
         self._sequences: dict[int, DMDSequence] = {}
         self._call("AlpDevAlloc", ct.c_long(device_num), ALP_DEFAULT, ct.byref(self._id))
         self._open = True
         self.width = self.dev_inquire(ALP_DEV_DISPLAY_WIDTH)
         self.height = self.dev_inquire(ALP_DEV_DISPLAY_HEIGHT)
+        self.logg.info(f"ALP dll: {self.dll_path}")
         self.logg.info(self.info())
 
     # ---- plumbing ---------------------------------------------------------
