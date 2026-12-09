@@ -72,8 +72,8 @@ def inside(shape, pts, margin=0):
             (p[:, 1] >= margin) & (p[:, 1] <= h - 1 - margin))
 
 
-def read_pattern_file(path, shape):
-    """Image file (tif / png / bmp / npy) -> binary pattern of the DMD's shape (pixel on if > half max)."""
+def read_binary_image(path):
+    """Image file (tif / png / bmp / npy) -> 2D bool array (pixel on if > half its max)."""
     ext = os.path.splitext(path)[1].lower()
     if ext == ".npy":
         img = np.load(path)
@@ -86,12 +86,48 @@ def read_pattern_file(path, shape):
     img = np.asarray(img)
     if img.ndim == 3:
         img = img[0] if img.shape[0] < img.shape[-1] else img[..., 0]
-    if img.shape != tuple(shape):
-        raise ValueError(f"pattern is {img.shape[0]} x {img.shape[1]} (rows x cols), DMD is {shape[0]} x {shape[1]}")
+    if img.ndim != 2:
+        raise ValueError(f"expected a 2D image, got shape {img.shape}")
     if img.dtype == bool:
         return img
     mx = float(np.max(img)) if img.size else 0.0
     return img > (mx / 2.0 if mx > 0 else 0)
+
+
+def read_pattern_file(path, shape):
+    """Image file -> binary pattern that must already have the DMD's shape."""
+    img = read_binary_image(path)
+    if img.shape != tuple(shape):
+        raise ValueError(f"pattern is {img.shape[0]} x {img.shape[1]} (rows x cols), DMD is {shape[0]} x {shape[1]}")
+    return img
+
+
+def camera_frame_shape(roi):
+    """(rows, cols) of camera frames for an ROI [x, y, nx, ny, bin] (nx, ny in unbinned px)."""
+    _, _, nx, ny, b = (int(v) for v in roi)
+    b = max(b, 1)
+    return ny // b, nx // b
+
+
+def camera_mask_to_dmd(mask, M, dmd_shape):
+    """
+    Binary mask on a camera image -> binary DMD pattern of the DMD's size, through the camera -> DMD
+    calibration M (dmd = A @ cam + b), so every masked camera pixel is lit at the same place on the
+    sample. The mask must be in the camera frame the calibration was measured with (same ROI and
+    binning). For every DMD pixel the camera pixel it images onto is looked up (nearest); DMD pixels
+    that image outside the camera frame are off.
+    """
+    mask = np.asarray(mask) != 0
+    h, w = dmd_shape
+    M = np.asarray(M, float)
+    A_inv, b = np.linalg.inv(M[:, :2]), M[:, 2]
+    yy, xx = np.mgrid[0:h, 0:w]
+    cam = A_inv @ (np.stack([xx.ravel(), yy.ravel()]).astype(float) - b[:, None])
+    c, r = np.rint(cam[0]).astype(int), np.rint(cam[1]).astype(int)
+    ok = (c >= 0) & (c < mask.shape[1]) & (r >= 0) & (r < mask.shape[0])
+    out = np.zeros(h * w, dtype=bool)
+    out[ok] = mask[r[ok], c[ok]]
+    return out.reshape(h, w)
 
 
 def grid(shape, n=4, span=0.5):

@@ -88,8 +88,36 @@ class DMDControlMixin:
 
     # ---- panel: patterns ------------------------------------------------------------
     @pyqtSlot(str, int)
+    def _dmd_camera_mask_shape(self):
+        """Size of camera frames in the DMD calibration's coordinates (its ROI / binning)."""
+        roi = (self.dmd_calib_meta or {}).get("camera_roi") or list(self.ctrl_panel.get_scmos_roi())
+        return dmdp.camera_frame_shape(roi)
+
+    def dmd_image_to_pattern(self, img):
+        """
+        2D binary image -> DMD pattern. DMD-sized: used as is. Camera-sized (frames of the DMD
+        calibration's ROI / binning): warped through the camera -> DMD calibration, so the masked
+        camera pixels are lit on the sample. Returns (pattern, how).
+        """
+        img = np.asarray(img) != 0
+        if img.shape == tuple(self.dmd_shape):
+            return img, "DMD size, used as is"
+        cam_shape = self._dmd_camera_mask_shape()
+        if img.shape == tuple(cam_shape):
+            if self.dmd_affine is None:
+                raise ValueError(f"image is camera-sized {img.shape[0]} x {img.shape[1]}: needs the DMD calibration "
+                                 f"(run DMD Auto Calibrate or Load Calib)")
+            for msg in self._dmd_calibration_mismatches():
+                self.logg.warning(f"DMD calibration mismatch: {msg}; the mask will be misplaced")
+            return dmdp.camera_mask_to_dmd(img, self.dmd_affine, self.dmd_shape), \
+                "camera mask, mapped through the DMD calibration"
+        raise ValueError(f"image is {img.shape[0]} x {img.shape[1]} (rows x cols): expected the DMD size "
+                         f"{self.dmd_shape[0]} x {self.dmd_shape[1]} or the calibrated camera frame size "
+                         f"{cam_shape[0]} x {cam_shape[1]} (ROI / binning of the DMD calibration)")
+
     def dmd_load_pattern(self, path, slot):
-        """Load an image file (tif / png / bmp / npy, DMD size) into a slot and show it."""
+        """Load a binary image file (tif / png / bmp / npy) into a slot and show it: DMD-sized images
+        as they are, camera-sized masks mapped through the DMD calibration."""
         if self._dmd() is None or self._dmd_task_busy():
             return
         if not path or not os.path.isfile(path):
@@ -97,15 +125,15 @@ class DMDControlMixin:
             if path is None:
                 return
         try:
-            pat = dmdp.read_pattern_file(path, self.dmd_shape)
+            pat, how = self.dmd_image_to_pattern(dmdp.read_binary_image(path))
             self.dmd_patterns[slot] = (os.path.basename(path), pat)
             self._dmd_project(pat)
         except Exception as e:
             self.logg.error(f"DMD load pattern: {e}")
             return
         self.dmd_panel.set_pattern_path(path)
-        self.dmd_panel.set_status(f"Slot {slot}: {os.path.basename(path)} ({int(pat.sum())} mirrors on)")
-        self.logg.info(f"DMD slot {slot}: {path} (displayed)")
+        self.dmd_panel.set_status(f"Slot {slot}: {os.path.basename(path)} ({how}; {int(pat.sum())} mirrors on)")
+        self.logg.info(f"DMD slot {slot}: {path} ({how}), displayed")
 
     @pyqtSlot(int)
     def dmd_display_slot(self, slot):
