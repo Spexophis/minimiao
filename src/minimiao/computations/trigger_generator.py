@@ -395,6 +395,73 @@ class TriggerSequence:
             raise ValueError("RESOLFT scan with one galvo axis: the scan calibration needs both")
         return digital_triggers, galvo_out, dig_chs, gv_chs, pos, gates, dwl
 
+    def generate_section_scan_live(self, lasers, axis=0):
+        """
+        Fast PSF cross-section (XZ for ``axis`` 0, YZ for 1) for live viewing
+        and alignment: confocal point-scan lines (one DAQ sample per pixel,
+        lasers and detectors gated on during the line, galvo lag compensated)
+        along ``axis``, one line per z plane, the other galvo at its origin.
+        The piezo ramps slowly and continuously through the planes (it passes
+        each plane's z in the middle of that plane's line), so there is no
+        step-and-settle per plane; a frame lead-in brings it back smoothly to
+        the first plane. Frames take tens of ms instead of seconds.
+
+        Returns digital_triggers, analog (galvo x, galvo y, piezo), dig_chs,
+        [0, 1, 2], pixels, gates (APD, PMT). Point-scan reconstruction
+        (one gate sample per pixel); the image is (z planes, pixels).
+        """
+        if axis not in (0, 1):
+            raise ValueError("axis must be 0 (XZ) or 1 (YZ)")
+        lat = np.asarray(self.dot_pos[axis], dtype=float)
+        nx = lat.size
+        z_v = np.atleast_1d(np.asarray(self.piezo_scan_positions, dtype=float))
+        nz = z_v.size
+        if nx < 2 or nz < 1:
+            raise ValueError(f"Section scan needs >= 2 pixels along the axis and >= 1 z plane (got {nx}, {nz})")
+        if z_v.min() < 0 or z_v.max() > 10:
+            raise ValueError("Section scan z planes are outside the piezo range (0 .. 10 V)")
+        g = self.galvo
+        orig = (g.n_pixels, g.n_lines, g.pixel_sx, g.pixel_sy, g.pixel_vx, g.pixel_vy)
+        try:  # one point-scan line along the axis
+            g.set_params(sample_rate_hz=None, start_s=(self.galvo_starts[axis], self.galvo_origins[1 - axis]),
+                         pixel_s=(self.dot_steps[axis], self.dot_steps[1 - axis]), pixels_lines=(nx, 1),
+                         t_ramp_us=None, t_flyback_us=None, t_settle_us=None)
+            fast, _, gate = g.build_scan(*self._point_scan_lag_samples())
+        finally:
+            n_pixels, n_lines, px, py, vx, vy = orig
+            g.set_params(sample_rate_hz=None, start_s=(px, py), pixel_s=(vx, vy), pixels_lines=(n_pixels, n_lines),
+                         t_ramp_us=None, t_flyback_us=None, t_settle_us=None)
+        L = fast.size
+        on = np.flatnonzero(gate)
+        mid = 0.5 * (on[0] + on[-1])  # middle of the read pixels within a line
+        # piezo: a continuous ramp through the planes, at plane k's z in the middle of line k
+        t = np.arange(nz * L, dtype=float)
+        z_ramp = np.interp(t, mid + L * np.arange(nz), z_v) if nz > 1 else np.full(t.size, z_v[0])
+        if nz > 1:  # keep the slope beyond the first / last line centre
+            slope = (z_v[-1] - z_v[0]) / ((nz - 1) * L)
+            z_ramp = z_v[0] + slope * (t - mid)
+        # frame lead-in: piezo from the end of the frame back to its start (smooth), galvo at the line start
+        z_end, z_start = float(z_ramp[-1]), float(z_ramp[0])
+        n_ret = max(int(self.piezo_return_samples), 2)
+        settle = int(round(self.section_piezo_settle_s * self.sample_rate))
+        ramp = 0.5 * (1 - np.cos(np.pi * np.arange(1, n_ret + 1) / n_ret))
+        lead_z = np.r_[z_end + (z_start - z_end) * ramp, np.full(settle, z_start)]
+        lead = lead_z.size
+        lat_seq = np.r_[np.full(lead, fast[0]), np.tile(fast, nz)]
+        z_seq = np.clip(np.r_[lead_z, z_ramp], 0.0, 10.0)
+        hold = np.full(lat_seq.size, float(self.galvo_origins[1 - axis]))
+        galvo = self._galvo_out(np.array([lat_seq, hold] if axis == 0 else [hold, lat_seq]))
+        analog = np.vstack((galvo, z_seq))
+        gate_f = np.r_[np.zeros(lead), np.tile(gate, nz)].astype(np.uint8)
+        dig_chs = list(lasers) + [self.APD_CH]
+        digital_triggers = np.array([gate_f for _ in dig_chs])
+        gates = np.array([gate_f, gate_f])
+        name = "X" if axis == 0 else "Y"
+        self._set_scan_geometry(nz, nx, axes=(self._lateral_axis(lat, axis), z_v * self.piezo_conv_factor,
+                                              f"{name} Position", "V" if self.scan_corrector is None else "um",
+                                              "Z", "um"))
+        return digital_triggers, analog, dig_chs, [0, 1, 2], nx * nz, gates
+
     def generate_section_scan(self, lasers, axis=0):
         """
         PSF cross-section scan: XZ (``axis`` 0) or YZ (``axis`` 1), for aligning

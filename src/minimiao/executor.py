@@ -572,7 +572,9 @@ class CommandExecutor(QObject):
         if vd_mod in ("RESOLFT Scan", "Point Scan 3D"):
             dtr, gtr, dch, gch, pos, gts, pdw = self.trg.generate_resolft_scan_2d(self.lasers)
         elif vd_mod in self.PSF_MODES:
-            dtr, gtr, dch, gch, pos, gts, pdw = self.trg.generate_section_scan(self.lasers, self.PSF_MODES[vd_mod])
+            # live: fast confocal lines with a continuous piezo ramp (the acquisition keeps the full cycle)
+            dtr, gtr, dch, gch, pos, gts = self.trg.generate_section_scan_live(self.lasers, self.PSF_MODES[vd_mod])
+            pdw = 1
         elif vd_mod == "Point Scan":
             dtr, gtr, dch, gch, pos, gts = self.trg.generate_point_scan_2d(self.lasers)
             pdw = 1
