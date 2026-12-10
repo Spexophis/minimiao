@@ -254,9 +254,9 @@ class ControlPanel(QWidget):
         self.QDoubleSpinBox_ttl_stop_pmt = cw.DoubleSpinBoxWidget(0, 50, 0.001, 5, 0.032)
 
         daq_scroll_layout.addWidget(cw.LabelWidget(str('Sample Rate / KS/s')), 0, 0, 1, 1)
-        daq_scroll_layout.addWidget(self.QPushButton_reset_daq, 0, 1, 1, 1)
+        daq_scroll_layout.addWidget(self.QPushButton_plot_trigger, 0, 1, 1, 1)
         daq_scroll_layout.addWidget(self.QSpinBox_daq_sample_rate, 1, 0, 1, 1)
-        daq_scroll_layout.addWidget(self.QPushButton_plot_trigger, 2, 0, 1, 1)
+        daq_scroll_layout.addWidget(self.QPushButton_reset_daq, 2, 0, 1, 1)
         daq_scroll_layout.addWidget(cw.LabelWidget(str('From / s')), 1, 1, 1, 1)
         daq_scroll_layout.addWidget(cw.LabelWidget(str('To / s')), 2, 1, 1, 1)
         daq_scroll_layout.addWidget(cw.LabelWidget(str('DO#0 - L405')), 0, 2, 1, 1)
@@ -271,7 +271,7 @@ class ControlPanel(QWidget):
         daq_scroll_layout.addWidget(cw.LabelWidget(str('DO#3 - APD')), 0, 6, 1, 1)
         daq_scroll_layout.addWidget(self.QDoubleSpinBox_ttl_start_apd, 1, 6, 1, 1)
         daq_scroll_layout.addWidget(self.QDoubleSpinBox_ttl_stop_apd, 2, 6, 1, 1)
-        daq_scroll_layout.addWidget(cw.LabelWidget(str('PMT Gate')), 0, 7, 1, 1)
+        daq_scroll_layout.addWidget(cw.LabelWidget(str('DO#4 - PMT')), 0, 7, 1, 1)
         daq_scroll_layout.addWidget(self.QDoubleSpinBox_ttl_start_pmt, 1, 7, 1, 1)
         daq_scroll_layout.addWidget(self.QDoubleSpinBox_ttl_stop_pmt, 2, 7, 1, 1)
 
@@ -285,13 +285,12 @@ class ControlPanel(QWidget):
         acq_scroll_area, acq_scroll_layout = cw.create_scroll_area("G")
 
         self.QComboBox_pmt_mode = cw.ComboBoxWidget(list_items=["Digital PMT", "Analog PMT", "None"])
-        self.QComboBox_live_modes = cw.ComboBoxWidget(list_items=["RESOLFT Scan", "Point Scan", "PSF XZ", "PSF YZ"])
+        self.QComboBox_live_modes = cw.ComboBoxWidget(list_items=["Point Scan", "RESOLFT Scan", "PSF XZ", "PSF YZ"])
         self.QPushButton_video = cw.PushButtonWidget("Video", checkable=True)
         self.QPushButton_save_live_timing_presets = cw.PushButtonWidget("Save Live TTLs")
-        self.QComboBox_acquisition_modes = cw.ComboBoxWidget(list_items=["RESOLFT Scan 2D", "Point Scan 2D",
-                                                                         "Point Scan 3D",
-                                                                         "Labeling Measurement",
-                                                                         "PSF XZ", "PSF YZ"])
+        self.QComboBox_acquisition_modes = cw.ComboBoxWidget(list_items=["Point Scan 2D", "RESOLFT Scan 2D",
+                                                                         "Point Scan 3D", "RESOLFT Scan 3D",
+                                                                         "Labeling Measurement", "PSF XZ", "PSF YZ"])
         self.QSpinBox_acquisition_number = cw.SpinBoxWidget(1, 999, 1, 1)
         self.QPushButton_acquire = cw.PushButtonWidget('Acquire')
         self.QPushButton_save_acquisition_timing_presets = cw.PushButtonWidget("Save Acq TTLs")
@@ -562,6 +561,7 @@ class ControlPanel(QWidget):
 
     def display_stand_z_position(self, pos):
         self.QLCDNumber_stand_z.display(pos)
+        self.QSpinBox_stand_z.setValue(pos)
 
     @pyqtSlot()
     def set_obj_corr(self):
