@@ -6,13 +6,9 @@
 Cambridge Technology 6215H waveform generator.
 """
 
-from __future__ import annotations
-
 import math
 from dataclasses import dataclass, field
-from typing import Literal
 
-import matplotlib.pyplot as plt
 import numpy as np
 
 from minimiao import logger
@@ -370,8 +366,8 @@ class GalvoWaveform:
 
     def set_params(self,
                    sample_rate_hz: float | None,
-                   start_s: tuple | None, pixel_s: tuple | None, pixels_lines : tuple | None,
-                   t_ramp_us : float | None, t_flyback_us : float | None, t_settle_us : float | None):
+                   start_s: tuple | None, pixel_s: tuple | None, pixels_lines: tuple | None,
+                   t_ramp_us: float | None, t_flyback_us: float | None, t_settle_us: float | None):
         """
         Set Scan Parameters
         """
@@ -389,7 +385,7 @@ class GalvoWaveform:
         self.fov_vx = self.pixel_vx * self.n_pixels
         self.fov_vy = self.pixel_vy * self.n_lines
         if t_ramp_us is not None:
-            self.t_ramp_us  = t_ramp_us
+            self.t_ramp_us = t_ramp_us
             self.ramp_acc_v_us2 = self.scan_velocity_v_us / self.t_ramp_us
         if t_flyback_us is not None:
             self.t_flyback_us = t_flyback_us
@@ -639,7 +635,6 @@ class GalvoWaveform:
         info.append(f"Total frame time     : {t_frame_ms:.2f} ms  →  {frame_rate:.2f} fps")
         info.append(f"Min flyback transit  : {min_flyback_transit_us:.0f} μs  (bang-bang)")
         info.append(f"Min flyback+settle   : {min_flyback_with_settle_us:.0f} μs  (recommended)")
-
 
         for msg in info:
             self.logg.info(f"[galvo validate] {msg}")

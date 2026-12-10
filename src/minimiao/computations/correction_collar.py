@@ -15,15 +15,13 @@ The collar also shifts the focus, so every collar position is measured
 with a z stack through the beads:
 
 - each bead: peak intensity at best focus (Strehl proxy, the quantity
-  optimised), lateral and axial FWHM, and the axial asymmetry (light above
+  optimized), lateral and axial FWHM, and the axial asymmetry (light above
   vs below focus; it changes sign through the optimum);
 - the collar search: a coarse sweep over the range, then rounds of finer
   sweeps around the vertex of a parabola fitted to the brightest points;
   each round measures its first position again at its end, so bleaching
   can be taken out of the peak intensities.
 """
-
-from __future__ import annotations
 
 import numpy as np
 from scipy.ndimage import gaussian_filter, gaussian_filter1d

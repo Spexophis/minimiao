@@ -7,23 +7,21 @@ Galvo scan calibration from a point-scan image of a square grid of known pitch.
 
 The image is taken with the galvo command voltages on its axes (columns: X
 volts, rows: Y volts). The grid lines are found row by row (vertical lines)
-and column by column (horizontal lines) with sub-pixel centres, numbered
+and column by column (horizontal lines) with sub-pixel centers, numbered
 across the image, and every line point is given its grid coordinate
 (line number x pitch). A 2D polynomial of the command voltages is fitted to
 those coordinates, so the calibration holds
 
-* the scan scale (um per volt) of each axis at the field centre,
-* the scan curves X(Vx) and Y(Vy) through the field centre and their
+* the scan scale (um per volt) of each axis at the field center,
+* the scan curves X(Vx) and Y(Vy) through the field center and their
   deviation from a straight line (scan nonlinearity),
 * the angle between the two scan axes (orthogonality) and the grid rotation,
 * the full mapping (Vx, Vy) -> (X, Y) in um, and its inverse.
 
 The X axis of the result is the direction the spot moves for +Vx at the field
-centre; Y is perpendicular to it, towards +Vy. Positions are relative to the
-field centre.
+center; Y is perpendicular to it, towards +Vy. Positions are relative to the
+field center.
 """
-
-from __future__ import annotations
 
 import datetime
 import json
@@ -54,7 +52,7 @@ def _design(tx, ty, exps):
 @dataclass
 class ScanCalibration:
     """(Vx, Vy) in V -> (X, Y) in um, a 2D polynomial in normalized voltages."""
-    center_v: tuple  # (Vx, Vy) of the field centre
+    center_v: tuple  # (Vx, Vy) of the field center
     half_range_v: tuple  # voltage normalization
     exponents: list  # [(i, j), ...]
     coef_x: list
@@ -107,13 +105,13 @@ class ScanCalibration:
 
     @property
     def um_per_volt(self):
-        """Scan scale (um/V) of the X and Y galvo at the field centre."""
+        """Scan scale (um/V) of the X and Y galvo at the field center."""
         jac = self.jacobian(*self.center_v)
         return float(np.hypot(jac[0, 0], jac[1, 0])), float(np.hypot(jac[0, 1], jac[1, 1]))
 
     def scan_curve(self, axis, volts):
         """Position (um) along the scan axis when only that galvo moves, through
-        the field centre: X(Vx) for axis 0, Y(Vy) for axis 1."""
+        the field center: X(Vx) for axis 0, Y(Vy) for axis 1."""
         volts = np.asarray(volts, dtype=float)
         if axis == 0:
             return self.to_um(volts, np.full_like(volts, self.center_v[1]))[0]
@@ -170,9 +168,9 @@ class ScanCorrector:
 
     Scan waveforms are built in *nominal* volts: an ideal scanner, linear,
     with perpendicular axes and the same scale on both, ``scale_um_per_v``
-    (the X scale of the calibration at its field centre):
+    (the X scale of the calibration at its field center):
 
-        position (um) = scale_um_per_v * (nominal - centre)
+        position (um) = scale_um_per_v * (nominal - center)
 
     ``command(vx, vy)`` turns nominal volts into the galvo command volts that
     put the spot there according to the calibration (scale of each axis,
@@ -206,7 +204,7 @@ class ScanCorrector:
         vx, vy = cal.to_volts(self.scale_um_per_v * (nx - self.center[0]),
                               self.scale_um_per_v * (ny - self.center[1]))
         self.table = (vx, vy)
-        # linear continuation outside the table: d(command)/d(nominal) at the centre
+        # linear continuation outside the table: d(command)/d(nominal) at the center
         self.lin = np.linalg.inv(cal.jacobian(*cal.center_v)) * self.scale_um_per_v
         # ... and at every table point, so that beyond the calibrated field the
         # correction continues with the slope at the nearest edge (smooth)
@@ -235,6 +233,7 @@ class ScanCorrector:
         if np.any(dx) or np.any(dy):
             def at(a):  # slope table at the clamped points
                 return map_coordinates(a, coords, order=1, mode="nearest").reshape(vx.shape)
+
             (sxx, sxy), (syx, syy) = self.slope
             out_x = out_x + at(sxx) * dx + at(sxy) * dy
             out_y = out_y + at(syx) * dx + at(syy) * dy
@@ -306,11 +305,11 @@ def _bright_lines(img, period):
     return one > 0.5 * (both + none)
 
 
-def _line_centres(profile, period, min_prominence):
-    """Sub-pixel centres and half-maximum widths of the bright lines in a 1D profile."""
+def _line_centers(profile, period, min_prominence):
+    """Sub-pixel centers and half-maximum widths of the bright lines in a 1D profile."""
     peaks, props = find_peaks(profile, distance=max(0.6 * period, 2), prominence=min_prominence)
     half = max(int(round(0.3 * period)), 1)
-    centres, widths = [], []
+    centers, widths = [], []
     for p in peaks:
         lo, hi = max(p - half, 0), min(p + half + 1, profile.size)
         seg = profile[lo:hi]
@@ -320,18 +319,18 @@ def _line_centres(profile, period, min_prominence):
             continue
         if (lo == 0 and w[0] > 0) or (hi == profile.size and w[-1] > 0):
             continue  # line cut by the image edge
-        centres.append(float((np.arange(lo, hi) * w).sum() / w.sum()))
+        centers.append(float((np.arange(lo, hi) * w).sum() / w.sum()))
         widths.append(float(np.count_nonzero(w)))
-    return np.asarray(centres), np.asarray(widths)
+    return np.asarray(centers), np.asarray(widths)
 
 
-def _track_lines(rows_centres, period):
+def _track_lines(rows_centers, period):
     """Number the lines found in successive image rows consistently.
 
-    ``rows_centres``: list of (row, centres). Starts from the row with the most
-    lines and walks to both ends, matching each centre to the nearest line seen
-    in the previous rows. Returns arrays (row, centre, line_number)."""
-    valid = [(r, c) for r, c in rows_centres if c.size]
+    ``rows_centers``: list of (row, centers). Starts from the row with the most
+    lines and walks to both ends, matching each center to the nearest line seen
+    in the previous rows. Returns arrays (row, center, line_number)."""
+    valid = [(r, c) for r, c in rows_centers if c.size]
     if not valid:
         return np.zeros(0), np.zeros(0), np.zeros(0, dtype=int)
     n_max = max(c.size for _, c in valid)
@@ -391,7 +390,7 @@ def detect_grid_lines(image, bright=None, band=3, min_points=5):
         # profiles along axis 1 (one per band of rows) -> points on lines across it
         prof = uniform_filter1d(a, size=band, axis=0)
         prom = 0.25 * (np.percentile(prof, 95) - np.percentile(prof, 5))
-        found = [(r, *_line_centres(prof[r], period, prom)) for r in range(0, a.shape[0], max(band // 2, 1))]
+        found = [(r, *_line_centers(prof[r], period, prom)) for r in range(0, a.shape[0], max(band // 2, 1))]
         # period from the spacing of neighbouring lines (the spectrum only
         # resolves it roughly when few periods fit in the image)
         gaps = np.concatenate([np.diff(c) for _, c, _ in found if c.size > 1] or [np.zeros(0)])
@@ -401,13 +400,13 @@ def detect_grid_lines(image, bright=None, band=3, min_points=5):
             # a spectral harmonic (half the period) shows as gaps of ~2 periods
             if abs(g / period - round(g / period)) < 0.25 and abs(g / period - 1) > 0.15:
                 period = g  # line windows sized for the right period
-                found = [(r, *_line_centres(prof[r], period, prom)) for r in range(0, a.shape[0], max(band // 2, 1))]
+                found = [(r, *_line_centers(prof[r], period, prom)) for r in range(0, a.shape[0], max(band // 2, 1))]
             elif abs(g / period - round(g / period)) < 0.25:
                 period = g
         widths = np.concatenate([w for _, _, w in found]) if found else np.zeros(0)
         if widths.size:
             # a line cut by a region without signal (e.g. the scan turn-around) is
-            # narrower than the others and its centre is off: leave it out
+            # narrower than the others and its center is off: leave it out
             w_min = 0.75 * np.median(widths)
             found = [(r, c[w >= w_min]) for r, c, w in found]
         else:
@@ -488,7 +487,7 @@ def calibrate_grid(image, x_volts, y_volts, pitch_um=10.0, degree=3, bright=None
     cu, res_u, keep_u = _fit(design(vvx, vvy), vert[:, 2] * pitch_um, 0.15 * pitch_um)
     cv, res_v, keep_v = _fit(design(hvx, hvy), horz[:, 2] * pitch_um, 0.15 * pitch_um)
 
-    # rotate the grid frame onto the scan frame: X along +Vx at the centre
+    # rotate the grid frame onto the scan frame: X along +Vx at the center
     du_dvx, dv_dvx = cu[exps.index((1, 0))] / half[0], cv[exps.index((1, 0))] / half[0]
     du_dvy, dv_dvy = cu[exps.index((0, 1))] / half[1], cv[exps.index((0, 1))] / half[1]
     theta = np.arctan2(dv_dvx, du_dvx)
@@ -497,7 +496,7 @@ def calibrate_grid(image, x_volts, y_volts, pitch_um=10.0, degree=3, bright=None
     coef_y = -s * cu + c * cv
     if (-s * du_dvy + c * dv_dvy) < 0:  # Y towards +Vy
         coef_y = -coef_y
-    coef_x[0], coef_y[0] = 0.0, 0.0  # positions relative to the field centre
+    coef_x[0], coef_y[0] = 0.0, 0.0  # positions relative to the field center
 
     cal = ScanCalibration(center_v=center, half_range_v=half, exponents=exps,
                           coef_x=coef_x.tolist(), coef_y=coef_y.tolist(), pitch_um=pitch_um)
@@ -580,7 +579,7 @@ def plot_calibration(cal, image, x_volts, y_volts, path):
         ax2.plot(volts, pos - lin, label=name)
     ax1.set_xlabel("command (V)")
     ax1.set_ylabel("position (um)")
-    ax1.set_title("scan curves through the field centre", fontsize=9)
+    ax1.set_title("scan curves through the field center", fontsize=9)
     ax1.legend(fontsize=8)
     if int(cal.info.get("degree", 3)) <= 1:
         ax2.cla()

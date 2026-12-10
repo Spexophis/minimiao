@@ -14,6 +14,7 @@ Everything here is pure computation (no hardware access). ``ComputationManager``
 creates one ``LabellingMeasurement`` instance (``cmp.lbl``) that holds the settings.
 """
 
+
 import numpy as np
 from scipy import ndimage
 from scipy.signal import lfilter

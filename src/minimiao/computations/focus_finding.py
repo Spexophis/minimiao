@@ -14,11 +14,9 @@ Every plane gets two focus measures:
   in a confocal the in-focus plane is also the brightest, a cross-check.
 
 The best plane is the vertex of a parabola through the maximum and its
-neighbours (finer than the z step). A maximum at the first or last plane
+neighbors (finer than the z step). A maximum at the first or last plane
 means the focus may lie outside the stack.
 """
-
-from __future__ import annotations
 
 import numpy as np
 from scipy.ndimage import gaussian_filter
@@ -40,7 +38,7 @@ def focus_measures(stack):
 
 def peak_z(z, values):
     """z of the maximum of ``values`` (parabola vertex through the maximum and
-    its neighbours) and whether the peak is not bracketed by the stack (at
+    its neighbors) and whether the peak is not bracketed by the stack (at
     the first / last plane, or an end still above 60 % of the peak)."""
     z = np.asarray(z, dtype=float)
     v = np.asarray(values, dtype=float)
