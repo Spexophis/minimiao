@@ -124,6 +124,7 @@ class CommandExecutor(QObject, DMDControlMixin):
         # Acquisition blocks
         self.sig_progress.connect(self._show_progress)
         self.acq_panel.Signal_run_acquisition.connect(self.run_acquisition)
+        self.acq_panel.Signal_run_simple.connect(self.run_simple_acquisition)
         self.sig_slm_shown.connect(self._show_slm_slot_in_gui)
 
     def _initial_setup(self):
@@ -422,6 +423,22 @@ class CommandExecutor(QObject, DMDControlMixin):
         self.vw.get_dialog(title, interrupt=True)
         self.vw.dialog.dialog_closed.connect(self._task_abort.set)
         self.run_task(task=lambda: self.acquisition_task(p))
+
+    @pyqtSlot(int)
+    def run_simple_acquisition(self, n_frames):
+        """Acq Panel, Simple Acquisition: no SLM / laser change, no loop. Prepare the devices from
+        the Ctrl Panel, start the camera for n_frames, fire the Trigger Box rows once, save the stack
+        as <YYYYMMDDHHMM>_acquisition/acquisition.tif (+ acquisition.json)."""
+        if n_frames < 1:
+            self.logg.error("Simple acquisition: Acquisition # must be >= 1")
+            return
+        p = self.prepare_task("acquisition")
+        if p is None:
+            return
+        p["plan"] = [{"file": "acquisition.tif", "slot": None, "power_mw": None, "frames": int(n_frames),
+                      "wait_ms": None, "action": None, "info": {}}]
+        p["plan_summary"] = {"parameters": {"Acquisition #": int(n_frames)}, "n_stacks": 1}
+        self._start_acquisition(p, "Simple Acquisition")
 
     @pyqtSlot(str, list)
     def run_acquisition(self, name, values):

@@ -123,10 +123,23 @@ class ControlPanel(QWidget):
         trigger_scroll_layout.addWidget(self.QPushButton_fire_trigger, 0, 1, 1, 1)
         trigger_scroll_layout.addWidget(self.QPushButton_show_traces, 0, 2, 1, 2)
         trigger_scroll_layout.addWidget(self.QPushButton_reset_trigger, 0, 4, 1, 1)
-        trigger_scroll_layout.addWidget(cw.FrameWidget(), 1, 0, 1, 5)
+        # acquisition schemes: named sets of all DO / AO rows
+        self.QComboBox_trigger_scheme = cw.ComboBoxWidget(list_items=[])
+        self.QPushButton_scheme_load = cw.PushButtonWidget("Load")
+        self.QPushButton_scheme_save = cw.PushButtonWidget("Save")
+        self.QPushButton_scheme_new = cw.PushButtonWidget("Add New")
+        self.QPushButton_scheme_delete = cw.PushButtonWidget("Delete")
+        trigger_scroll_layout.addWidget(cw.LabelWidget(str('Scheme')), 1, 0)
+        trigger_scroll_layout.addWidget(self.QComboBox_trigger_scheme, 1, 1, 1, 4)
+        trigger_scroll_layout.addWidget(self.QPushButton_scheme_load, 2, 1)
+        trigger_scroll_layout.addWidget(self.QPushButton_scheme_save, 2, 2)
+        trigger_scroll_layout.addWidget(self.QPushButton_scheme_new, 2, 3)
+        trigger_scroll_layout.addWidget(self.QPushButton_scheme_delete, 2, 4)
+        top = 2  # rows used above the DO / AO table
+        trigger_scroll_layout.addWidget(cw.FrameWidget(), top + 1, 0, 1, 5)
         for col, text in enumerate(('', 'Start / ms', 'Pulse / ms', 'Interval / ms', 'N')):
             if text:
-                trigger_scroll_layout.addWidget(cw.LabelWidget(text), 2, col, 1, 1)
+                trigger_scroll_layout.addWidget(cw.LabelWidget(text), top + 2, col, 1, 1)
         for n in range(1, self.N_TTL + 1):
             start = cw.DoubleSpinBoxWidget(0, 600000, 1, 0, 0)
             pulse = cw.DoubleSpinBoxWidget(0.01, 600000, 1, 2, 10.0)
@@ -136,13 +149,13 @@ class ControlPanel(QWidget):
             setattr(self, f"QDoubleSpinBox_ttl_pulse_{n}", pulse)
             setattr(self, f"QDoubleSpinBox_ttl_interval_{n}", interval)
             setattr(self, f"QSpinBox_ttl_n_{n}", count)
-            row = 2 + n
+            row = top + 2 + n
             trigger_scroll_layout.addWidget(cw.LabelWidget(f'DO#{n}'), row, 0, 1, 1)
             trigger_scroll_layout.addWidget(start, row, 1, 1, 1)
             trigger_scroll_layout.addWidget(pulse, row, 2, 1, 1)
             trigger_scroll_layout.addWidget(interval, row, 3, 1, 1)
             trigger_scroll_layout.addWidget(count, row, 4, 1, 1)
-        row = 3 + self.N_TTL
+        row = top + 3 + self.N_TTL
         trigger_scroll_layout.addWidget(cw.FrameWidget(), row, 0, 1, 5)
         for col, text in enumerate(('', 'Start / ms', 'Duration / ms', 'Ramp start / V', 'Ramp stop / V')):
             if text:
@@ -201,6 +214,11 @@ class ControlPanel(QWidget):
         self.QPushButton_reset_trigger.clicked.connect(self.reset_trigger)
         self.QPushButton_fire_trigger.clicked.connect(lambda: self.Signal_trigger_fire.emit(self.get_trigger_outputs()))
         self.QPushButton_show_traces.clicked.connect(self.show_trigger_traces)
+        self.QPushButton_scheme_load.clicked.connect(self.load_trigger_scheme)
+        self.QPushButton_scheme_save.clicked.connect(self.save_trigger_scheme)
+        self.QPushButton_scheme_new.clicked.connect(self.new_trigger_scheme)
+        self.QPushButton_scheme_delete.clicked.connect(self.delete_trigger_scheme)
+        self._refresh_trigger_schemes()
         self.QPushButton_video.clicked.connect(self.run_video)
         self.QPushButton_acquire.clicked.connect(self.run_acquisition)
 
@@ -332,6 +350,106 @@ class ControlPanel(QWidget):
         if getattr(self, "_trace_window", None) is None:
             self._trace_window = TriggerTraceWindow()
         self._trace_window.show_sequence(seq, summary)
+
+    def set_trigger_outputs(self, outputs):
+        """Fill the DO / AO rows from a list as returned by get_trigger_outputs (rows not in the list
+        are left as they are)."""
+        for o in outputs:
+            n = int(o["channel"])
+            if o.get("kind") == "analog":
+                if 1 <= n <= self.N_AO:
+                    getattr(self, f"QDoubleSpinBox_ao_start_{n}").setValue(float(o["start_ms"]))
+                    getattr(self, f"QDoubleSpinBox_ao_duration_{n}").setValue(float(o["duration_ms"]))
+                    getattr(self, f"QDoubleSpinBox_ao_vstart_{n}").setValue(float(o["v_start"]))
+                    getattr(self, f"QDoubleSpinBox_ao_vstop_{n}").setValue(float(o["v_stop"]))
+            elif 1 <= n <= self.N_TTL:
+                self._ttl_widget("start", n).setValue(float(o["start_ms"]))
+                self._ttl_widget("pulse", n).setValue(float(o["width_ms"]))
+                self._ttl_widget("interval", n).setValue(float(o["interval_ms"]))
+                self._ttl_widget("n", n).setValue(int(o["n_pulses"]))
+
+    # ---- acquisition schemes (named sets of all trigger rows) -------------------------
+    def _refresh_trigger_schemes(self, select=None):
+        from minimiao.gui import trigger_schemes as ts
+        self._trigger_schemes = ts.load_all()
+        combo = self.QComboBox_trigger_scheme
+        current = select if select is not None else combo.currentText()
+        combo.blockSignals(True)
+        combo.clear()
+        combo.addItems(sorted(self._trigger_schemes, key=str.lower))
+        if current in self._trigger_schemes:
+            combo.setCurrentText(current)
+        combo.blockSignals(False)
+
+    def _store_trigger_schemes(self):
+        from minimiao.gui import trigger_schemes as ts
+        try:
+            ts.save_all(self._trigger_schemes)
+            return True
+        except Exception as e:
+            self.display_trigger_status(f"Error saving schemes: {e}")
+            if self.logg is not None:
+                self.logg.error(f"Saving trigger schemes: {e}")
+            return False
+
+    def _ask_scheme_name(self):
+        from PyQt6.QtWidgets import QInputDialog
+        name, ok = QInputDialog.getText(self, "New acquisition scheme", "Scheme name:")
+        return name.strip() if ok else None
+
+    def _confirm(self, text):
+        from PyQt6.QtWidgets import QMessageBox
+        return QMessageBox.question(self, "Acquisition scheme", text) == QMessageBox.StandardButton.Yes
+
+    @pyqtSlot()
+    def load_trigger_scheme(self):
+        name = self.QComboBox_trigger_scheme.currentText()
+        if name not in self._trigger_schemes:
+            self.display_trigger_status("No scheme selected")
+            return
+        self.set_trigger_outputs(self._trigger_schemes[name]["outputs"])
+        self.display_trigger_status(f"Scheme '{name}' loaded (saved {self._trigger_schemes[name].get('saved', '?')})")
+
+    @pyqtSlot()
+    def save_trigger_scheme(self):
+        """Overwrite the selected scheme with the current rows."""
+        name = self.QComboBox_trigger_scheme.currentText()
+        if name not in self._trigger_schemes:
+            self.new_trigger_scheme()
+            return
+        if not self._confirm(f"Overwrite scheme '{name}' with the current trigger rows?"):
+            return
+        from minimiao.gui import trigger_schemes as ts
+        self._trigger_schemes[name] = ts.entry(self.get_trigger_outputs())
+        if self._store_trigger_schemes():
+            self.display_trigger_status(f"Scheme '{name}' saved")
+
+    @pyqtSlot()
+    def new_trigger_scheme(self):
+        """Save the current rows as a new named scheme."""
+        name = self._ask_scheme_name()
+        if not name:
+            return
+        if name in self._trigger_schemes and not self._confirm(f"Scheme '{name}' exists. Overwrite it?"):
+            return
+        from minimiao.gui import trigger_schemes as ts
+        self._trigger_schemes[name] = ts.entry(self.get_trigger_outputs())
+        if self._store_trigger_schemes():
+            self._refresh_trigger_schemes(select=name)
+            self.display_trigger_status(f"Scheme '{name}' added")
+
+    @pyqtSlot()
+    def delete_trigger_scheme(self):
+        name = self.QComboBox_trigger_scheme.currentText()
+        if name not in self._trigger_schemes:
+            self.display_trigger_status("No scheme selected")
+            return
+        if not self._confirm(f"Delete scheme '{name}'?"):
+            return
+        del self._trigger_schemes[name]
+        if self._store_trigger_schemes():
+            self._refresh_trigger_schemes()
+            self.display_trigger_status(f"Scheme '{name}' deleted")
 
     def display_trigger_status(self, text: str):
         self.QLabel_trigger_status.setText(text)

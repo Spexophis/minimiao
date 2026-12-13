@@ -1,7 +1,8 @@
 # Copyright (c) 2025 Ruizhe Lin
 # Licensed under the MIT License.
 
-"""Acquisition panel: one group per acquisition registered in minimiao/acquisitions.py."""
+"""Acquisition panel: a simple acquisition on top, then one group per acquisition registered in
+minimiao/acquisitions.py."""
 
 from PyQt6.QtCore import pyqtSignal
 from PyQt6.QtWidgets import QWidget, QVBoxLayout, QHBoxLayout
@@ -17,15 +18,33 @@ except ImportError:
 
 class AcqPanel(QWidget):
     Signal_run_acquisition = pyqtSignal(str, list)  # acquisition name, parameter values (in order)
+    Signal_run_simple = pyqtSignal(int)             # frames of the simple acquisition
 
     def __init__(self, logg=None, parent=None):
         super().__init__(parent)
         self.logg = logg or logger.setup_logging()
         self.layout_main = QVBoxLayout(self)
+        self.layout_main.addWidget(self._create_simple_group())
         for name, acq in ACQUISITIONS.items():
             self.layout_main.addWidget(self._create_group(name, acq))
         self.layout_main.addStretch(1)
         self.setLayout(self.layout_main)
+
+    def _create_simple_group(self):
+        group = cw.GroupWidget()
+        area, g = cw.create_scroll_area("G")
+        self.QSpinBox_simple_frames = cw.SpinBoxWidget(1, 10000000, 100, 1000)
+        self.QPushButton_simple = cw.PushButtonWidget("Acquire")
+        g.addWidget(cw.LabelWidget("Simple Acquisition (no loop)"), 0, 0, 1, 4)
+        g.addWidget(cw.LabelWidget("Acquisition #"), 1, 0)
+        g.addWidget(self.QSpinBox_simple_frames, 1, 1)
+        g.addWidget(cw.LabelWidget("frames"), 1, 2)
+        g.addWidget(self.QPushButton_simple, 2, 3)
+        self.QPushButton_simple.clicked.connect(
+            lambda: self.Signal_run_simple.emit(self.QSpinBox_simple_frames.value()))
+        hl = QHBoxLayout(group)
+        hl.addWidget(area)
+        return group
 
     def _create_group(self, name, acq):
         group = cw.GroupWidget()
