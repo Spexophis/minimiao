@@ -62,7 +62,7 @@ class DeviceManager:
             self.logg.error(f"Trigger box init failed: {e}")
 
         try:
-            self.dmd = vialux_dmd.DMD(logg=self.logg)
+            self.dmd = vialux_dmd.DMD(dll_path=r"C:\Program Files\ALP-4.3\ALP-4.3 API\Samples\x64\alp4395.dll", logg=self.logg)
         except Exception as e:
             self.logg.error(f"DMD init failed: {e}")
 

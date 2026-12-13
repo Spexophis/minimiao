@@ -82,11 +82,12 @@ def power_ramp(first, last, p1, pn, n):
             for s in range(first, last + 1) for k, pw in enumerate(powers)]
 
 
-# ================================================================ template: copy, rename, fill in
+# template: copy, rename, fill in
 #
 # @acquisition("My Acquisition", params=[
 #     Int("Some value", default=1, min=0, max=100),
 #     Float("Other value", default=0.5, min=0, max=10, step=0.05, decimals=2)])
+#
 # def my_acquisition(some_value, other_value):
 #     steps = []
 #     for k in range(some_value):

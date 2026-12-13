@@ -35,7 +35,7 @@ class AcqPanel(QWidget):
         area, g = cw.create_scroll_area("G")
         self.QSpinBox_simple_n = cw.SpinBoxWidget(1, 100000, 1, 1)
         self.QPushButton_simple = cw.PushButtonWidget("Acquire")
-        g.addWidget(cw.LabelWidget("Simple Acquisition (no loop)"), 0, 0, 1, 4)
+        g.addWidget(cw.LabelWidget("Acquisition"), 0, 0, 1, 4)
         g.addWidget(cw.LabelWidget("Acquisition #"), 1, 0)
         g.addWidget(self.QSpinBox_simple_n, 1, 1)
         g.addWidget(self.QPushButton_simple, 2, 3)
