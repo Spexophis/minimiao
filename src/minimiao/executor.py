@@ -424,19 +424,20 @@ class CommandExecutor(QObject, DMDControlMixin):
         self.run_task(task=lambda: self.acquisition_task(p))
 
     @pyqtSlot(int)
-    def run_simple_acquisition(self, n_frames):
-        """Acq Panel, Simple Acquisition: no SLM / laser change, no loop. Prepare the devices from
-        the Ctrl Panel, start the camera for n_frames, fire the Trigger Box rows once, save the stack
-        as <YYYYMMDDHHMM>_acquisition/acquisition.tif (+ acquisition.json)."""
-        if n_frames < 1:
+    def run_simple_acquisition(self, n_acq):
+        """Acq Panel, Simple Acquisition: n_acq full acquisitions, no SLM / laser changes. Each one is
+        the same as one stack of the other acquisitions: camera on for Frame # frames (camera panel),
+        Trigger Box rows fired once, stack saved. Folder <YYYYMMDDHHMM>_acquisition/, files
+        acquisition_000.tif, ... (+ acquisition.json)."""
+        if n_acq < 1:
             self.logg.error("Simple acquisition: Acquisition # must be >= 1")
             return
         p = self.prepare_task("acquisition")
         if p is None:
             return
-        p["plan"] = [{"file": "acquisition.tif", "slot": None, "power_mw": None, "frames": int(n_frames),
-                      "wait_ms": None, "action": None, "info": {}}]
-        p["plan_summary"] = {"parameters": {"Acquisition #": int(n_frames)}, "n_stacks": 1}
+        p["plan"] = [{"file": f"acquisition_{k:03d}.tif", "slot": None, "power_mw": None, "frames": None,
+                      "wait_ms": None, "action": None, "info": {"acquisition": k}} for k in range(int(n_acq))]
+        p["plan_summary"] = {"parameters": {"Acquisition #": int(n_acq)}, "n_stacks": int(n_acq)}
         self._start_acquisition(p, "Simple Acquisition")
 
     @pyqtSlot(str, list)

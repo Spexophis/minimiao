@@ -18,7 +18,7 @@ except ImportError:
 
 class AcqPanel(QWidget):
     Signal_run_acquisition = pyqtSignal(str, list)  # acquisition name, parameter values (in order)
-    Signal_run_simple = pyqtSignal(int)             # frames of the simple acquisition
+    Signal_run_simple = pyqtSignal(int)             # number of acquisitions (one stack each)
 
     def __init__(self, logg=None, parent=None):
         super().__init__(parent)
@@ -33,15 +33,16 @@ class AcqPanel(QWidget):
     def _create_simple_group(self):
         group = cw.GroupWidget()
         area, g = cw.create_scroll_area("G")
-        self.QSpinBox_simple_frames = cw.SpinBoxWidget(1, 10000000, 100, 1000)
+        self.QSpinBox_simple_n = cw.SpinBoxWidget(1, 100000, 1, 1)
         self.QPushButton_simple = cw.PushButtonWidget("Acquire")
         g.addWidget(cw.LabelWidget("Simple Acquisition (no loop)"), 0, 0, 1, 4)
         g.addWidget(cw.LabelWidget("Acquisition #"), 1, 0)
-        g.addWidget(self.QSpinBox_simple_frames, 1, 1)
-        g.addWidget(cw.LabelWidget("frames"), 1, 2)
+        g.addWidget(self.QSpinBox_simple_n, 1, 1)
         g.addWidget(self.QPushButton_simple, 2, 3)
+        g.addWidget(cw.LabelWidget("Each acquisition: fire the Trigger Box rows once, record one stack of "
+                                   "Frame # frames (camera panel). No SLM / laser changes."), 3, 0, 1, 4)
         self.QPushButton_simple.clicked.connect(
-            lambda: self.Signal_run_simple.emit(self.QSpinBox_simple_frames.value()))
+            lambda: self.Signal_run_simple.emit(self.QSpinBox_simple_n.value()))
         hl = QHBoxLayout(group)
         hl.addWidget(area)
         return group
