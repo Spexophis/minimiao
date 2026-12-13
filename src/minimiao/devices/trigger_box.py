@@ -241,9 +241,13 @@ class Sequence:
                     err.append(f"{tag}: width must be 1-{UINT16_MAX} us")
                 if c.width_us >= period_us:
                     err.append(f"{tag}: width {c.width_us} us >= period {period_us:.1f} us")
-                if c.width_us < 2 * self.tick_us:
-                    err.append(f"{tag}: width {c.width_us} us < 2 ticks "
-                               f"({2 * self.tick_us:.1f} us at {f} Hz)")
+                ticks = c.width_us / self.tick_us
+                if ticks < MIN_TICKS - TICK_SLACK:
+                    err.append(f"{tag}: width {c.width_us} us is {ticks:.2f} ticks; needs >= {MIN_TICKS} "
+                               f"({MIN_TICKS * self.tick_us:.1f} us at {f} Hz)")
+                elif round(1e6 / c.freq_hz / self.tick_us) - math.ceil(ticks - 1e-9) < MIN_GAP_TICKS:
+                    err.append(f"{tag}: width {c.width_us} us leaves less than {MIN_GAP_TICKS} tick before the "
+                               f"next pulse at {f} Hz (the box would report width >= period)")
                 if f % c.freq_hz:
                     warn.append(f"{tag}: {c.freq_hz} Hz does not divide SYSCLK {f} Hz; "
                                 "pulses not phase-locked to ticks")
@@ -393,6 +397,24 @@ def gclk4_prescaler(sysclk_hz: float, pwm_freqs: list[float]) -> Optional[int]:
 MAX_TIME_MS = 65535  # times are sent as uint16 ms (type code 16)
 MIN_TICKS = 2        # a PWM pulse must last >= 2 SYSCLK ticks (else ERR 11)
 MIN_GAP_TICKS = 1    # ... and end >= 1 tick before the next one starts (else "width >= period", ERR 3)
+TICK_SLACK = 0.05    # a width may be this fraction of a tick short of MIN_TICKS (rounds up to it either way)
+
+
+def _clock_fits(f, pulse_freqs, widths, gaps) -> bool:
+    """Can a clock of f Hz run these PWM trains? The box works in whole ticks. Observed: 0.93 ms at a
+    3 kHz clock (2.79 ticks, period 3) gave ERR 3 "width >= period", so it rounds widths to the nearest
+    tick or up, not down. A width is accepted only if it works either way: at least MIN_TICKS minus a
+    small slack (so it rounds to MIN_TICKS), and still MIN_GAP_TICKS short of the period when rounded up."""
+    tick_us = 1e6 / f
+    if gclk4_prescaler(f, pulse_freqs) is None:
+        return False
+    for k, w in enumerate(widths):
+        x = w / tick_us
+        if x < MIN_TICKS - TICK_SLACK:
+            return False
+        if k < len(gaps) and round((w + gaps[k]) / tick_us) - math.ceil(x - 1e-9) < MIN_GAP_TICKS:
+            return False
+    return True
 
 
 def choose_sysclk(pulse_freqs: list[int], min_width_us: float = 0.0,
@@ -422,10 +444,7 @@ def choose_sysclk(pulse_freqs: list[int], min_width_us: float = 0.0,
         candidates.reverse()
 
     def fits(f):
-        tick_us = 1e6 / f
-        return (gclk4_prescaler(f, pulse_freqs) is not None
-                and all(w >= MIN_TICKS * tick_us - 1e-6 for w in widths)
-                and all(g >= MIN_GAP_TICKS * tick_us - 1e-6 for g in gaps))
+        return _clock_fits(f, pulse_freqs, widths, gaps)
 
     def width_error(f):  # largest rounding of a pulse width to whole ticks, relative to the width
         return max((abs(w * f / 1e6 - round(w * f / 1e6)) / (w * f / 1e6) for w in widths if w > 0), default=0.0)
@@ -600,6 +619,38 @@ def _pwm_clock(pwm, max_sysclk_hz):
                          gaps_us=[1e6 / c.freq_hz - c.width_us for c in pwm])
 
 
+def _width_hint(pwm_reqs, max_sysclk_hz, target_hz=None):
+    """For the PWM train with the shortest pulses: a wider pulse (0.01 ms grid, as close below
+    MIN_TICKS whole ticks as the rounding rule allows) with which ALL these trains fit one clock that
+    is a multiple of 1 kHz (at most target_hz if given). Returns a hint string or None."""
+    if not pwm_reqs:
+        return None
+    short = min(pwm_reqs, key=lambda r: r["pwm"].width_us)
+    pwm = [r["pwm"] for r in pwm_reqs]
+    k = pwm.index(short["pwm"])
+    freqs = [c.freq_hz for c in pwm]
+    periods = [1e6 / c.freq_hz for c in pwm]
+    l = 1
+    for fq in freqs + [1000]:
+        l = l * fq // math.gcd(l, fq)
+    top = min(max_sysclk_hz, target_hz or max_sysclk_hz)
+    for f in range(l, top + 1, l):
+        tick = 1e6 / f
+        w = math.floor(MIN_TICKS * tick / 10.0) * 10              # <= MIN_TICKS ticks: safe if rounded up
+        if w / tick < MIN_TICKS - TICK_SLACK:
+            w = math.ceil(MIN_TICKS * tick / 10.0) * 10
+        if w <= short["pwm"].width_us or w >= periods[k]:
+            continue
+        widths = [c.width_us for c in pwm]
+        widths[k] = w
+        if _clock_fits(f, freqs, widths, [p - wd for p, wd in zip(periods, widths)]):
+            return (f"set {short['tag']} Pulse to {w / 1000:g} ms: then all pulse trains "
+                    f"({', '.join(r['tag'] for r in pwm_reqs)}) can run as PWM on one {f} Hz clock "
+                    f"({w / tick:.2f} clock ticks; a camera only uses the rising edge, so its pulse width does not "
+                    f"change the frame timing)")
+    return None
+
+
 def sequence_from_outputs(outputs, max_sysclk_hz=SAFE_SYSCLK_HZ, external_trigger=False):
     """
     One Sequence from per-output settings (the GUI's DO#1..8 and AO#1..4 rows).
@@ -639,6 +690,7 @@ def sequence_from_outputs(outputs, max_sysclk_hz=SAFE_SYSCLK_HZ, external_trigge
     free = [d for d in range(1, N_DIGITAL + 1) if d not in {r["ch"] for r in reqs}]
     levels = {id(r): True for r in reqs if r.get("level") or r["pwm"] is None}   # must be level pulses
     pwm_reqs = [r for r in reqs if id(r) not in levels]
+    pwm_capable = list(pwm_reqs)
     # PWM trains that do not fit one clock together: send the slowest convertible ones as level pulses
     sysclk = _pwm_clock([r["pwm"] for r in pwm_reqs], max_sysclk_hz)
     for r in sorted((r for r in pwm_reqs if r["levels_ok"]), key=lambda r: r["pwm"].freq_hz):
@@ -647,9 +699,11 @@ def sequence_from_outputs(outputs, max_sysclk_hz=SAFE_SYSCLK_HZ, external_trigge
         levels[id(r)] = True
         pwm_reqs = [q for q in pwm_reqs if q is not r]
         sysclk = _pwm_clock([q["pwm"] for q in pwm_reqs], max_sysclk_hz)
+    converted = [r for r in pwm_capable if id(r) in levels]
+    hint = _width_hint(pwm_capable, max_sysclk_hz) if (converted or sysclk is None) else None
     if sysclk is None:
         p = [q["pwm"] for q in pwm_reqs]
-        raise ValueError(f"No TriggerBox clock fits the pulse trains {', '.join(q['tag'] for q in pwm_reqs)} "
+        raise ValueError((f"Tip: {hint}. " if hint else "") + f"No TriggerBox clock fits the pulse trains {', '.join(q['tag'] for q in pwm_reqs)} "
                          f"({[c.freq_hz for c in p]} Hz, widths {[c.width_us / 1000 for c in p]} ms): they share one "
                          f"clock divider (max {SAFE_SYSCLK_HZ} Hz), every pulse must last >= {MIN_TICKS} clock ticks "
                          f"and end >= {MIN_GAP_TICKS} tick before the next pulse. Widen very short pulses, shorten pulses that nearly fill "
@@ -660,7 +714,7 @@ def sequence_from_outputs(outputs, max_sysclk_hz=SAFE_SYSCLK_HZ, external_trigge
     if need > len(free):
         trains = [r for r in reqs if id(r) in levels and r["n"] > 1]
         raise ValueError(
-            "Too many level pulses: " + ", ".join(f"{r['tag']} {r['n']} pulses" for r in trains)
+            (f"Tip: {hint}. " if hint else "") + "Too many level pulses: " + ", ".join(f"{r['tag']} {r['n']} pulses" for r in trains)
             + f" need {need + len(trains)} DIG channels (one per pulse), but only {len(free) + len(trains)} are "
               f"available (8 minus the other DO rows in use). Use fewer pulses, a train interval that is a whole "
               f"number of Hz close to the other trains' frequency (so it can stay PWM), or N = 0 on unused rows")
@@ -678,6 +732,10 @@ def sequence_from_outputs(outputs, max_sysclk_hz=SAFE_SYSCLK_HZ, external_trigge
     seq = Sequence(sysclk_hz=sysclk, external_trigger=external_trigger)
     seq.add(*channels)
     seq.validate()
+    # a wider shortest pulse that would avoid level pulses or the 20 kHz clock (logged with the warnings)
+    if hint is None and sysclk >= SAFE_SYSCLK_HZ:
+        hint = _width_hint(pwm_capable, max_sysclk_hz, target_hz=SAFE_SYSCLK_HZ - 1)
+    seq.hint = hint
     return seq, summary
 
 
@@ -740,16 +798,18 @@ def sequence_warnings(seq: "Sequence") -> list:
     w = load_warning(seq)
     if w:
         out.append(w)
+    hint = getattr(seq, "hint", None)
+    if hint:
+        out.append(f"Tip: {hint}")
     f = seq.sysclk_hz
     tick_ms = 1000.0 / f
     for c in seq.channels:
         if isinstance(c, DigitalPulse) and c.enabled:
             want = c.width_us / 1000.0
             got = round(want / tick_ms) * tick_ms
-            if abs(got - want) > 0.01 * want:
-                out.append(f"DO#{c.out}: {want:g} ms pulses come out as {got:.3g} ms on the box ({f} Hz clock, "
-                           f"{tick_ms * 1000:.3g} us ticks); use a width that is a multiple of a tick, e.g. "
-                           f"{max(2, round(want / tick_ms)) * tick_ms:.3g} ms")
+            if abs(got - want) > 0.05 * want:
+                out.append(f"DO#{c.out}: {want:g} ms pulses come out as about {got:.3g} ms on the box ({f} Hz "
+                           f"clock, {tick_ms * 1000:.3g} us ticks)")
     if f % 1000:
         out.append(f"TriggerBox clock {f} Hz is not a multiple of 1 kHz (forced by a slow pulse train): start / stop "
                    f"times can be off by up to half a tick ({500.0 / f:.2f} ms)")
