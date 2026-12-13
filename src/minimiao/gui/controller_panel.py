@@ -118,7 +118,6 @@ class ControlPanel(QWidget):
         self.QPushButton_reset_trigger = cw.PushButtonWidget("Stop / Reset")
         self.QPushButton_fire_trigger = cw.PushButtonWidget("Fire")
         self.QPushButton_show_traces = cw.PushButtonWidget("Show Traces")
-        self.QLabel_trigger_status = cw.LabelWidget("Not fired")
         trigger_scroll_layout.addWidget(cw.LabelWidget(str('Trigger Box')), 0, 0)
         trigger_scroll_layout.addWidget(self.QPushButton_fire_trigger, 0, 1, 1, 1)
         trigger_scroll_layout.addWidget(self.QPushButton_show_traces, 0, 2, 1, 2)
@@ -175,10 +174,6 @@ class ControlPanel(QWidget):
             trigger_scroll_layout.addWidget(duration, r, 2, 1, 1)
             trigger_scroll_layout.addWidget(v_start, r, 3, 1, 1)
             trigger_scroll_layout.addWidget(v_stop, r, 4, 1, 1)
-        trigger_scroll_layout.addWidget(cw.LabelWidget("AO: duration 0 = off; equal start / stop V = fixed level; "
-                                                       "0 V after start + duration"),
-                                        row + 2 + self.N_AO, 0, 1, 5)
-        trigger_scroll_layout.addWidget(self.QLabel_trigger_status, row + 3 + self.N_AO, 0, 1, 5)
 
         group_layout = QHBoxLayout(group)
         group_layout.addWidget(trigger_scroll_area)
@@ -453,7 +448,9 @@ class ControlPanel(QWidget):
             self.display_trigger_status(f"Scheme '{name}' deleted")
 
     def display_trigger_status(self, text: str):
-        self.QLabel_trigger_status.setText(text)
+        """Trigger status messages go to the log only (no text in the Trigger Box panel)."""
+        if self.logg is not None:
+            self.logg.info(f"Trigger Box: {text}")
 
     @pyqtSlot()
     def run_video(self):
