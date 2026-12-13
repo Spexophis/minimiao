@@ -39,8 +39,6 @@ class AcqPanel(QWidget):
         g.addWidget(cw.LabelWidget("Acquisition #"), 1, 0)
         g.addWidget(self.QSpinBox_simple_n, 1, 1)
         g.addWidget(self.QPushButton_simple, 2, 3)
-        g.addWidget(cw.LabelWidget("Each acquisition: fire the Trigger Box rows once, record one stack of "
-                                   "Frame # frames (camera panel). No SLM / laser changes."), 3, 0, 1, 4)
         self.QPushButton_simple.clicked.connect(
             lambda: self.Signal_run_simple.emit(self.QSpinBox_simple_n.value()))
         hl = QHBoxLayout(group)
