@@ -178,8 +178,7 @@ class CommandExecutor(QObject, DMDControlMixin):
         try:
             seq, summary = tbx.sequence_from_outputs(outputs)
         except Exception as e:
-            self.logg.error(f"Trigger settings: {e}")
-            self.ctrl_panel.display_trigger_status(f"Error: {e}")
+            self.logg.error(f"Trigger settings: {e}")  # errors go to the log only, not the trigger status line
             return
         desc = tbx.describe_outputs(summary)
         total = max(s["end_ms"] for s in summary)
@@ -197,7 +196,7 @@ class CommandExecutor(QObject, DMDControlMixin):
                     self.sig_trigger_status.emit(f"Done ({total:g} ms): {desc}")
             except Exception as e:
                 self.logg.error(f"TriggerBox fire failed: {e}")
-                self.sig_trigger_status.emit(f"Error: {e}")
+                self.sig_trigger_status.emit("Not fired")
 
         self._fire_thread = threading.Thread(target=job, daemon=True)
         self._fire_thread.start()

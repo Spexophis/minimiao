@@ -343,8 +343,7 @@ class ControlPanel(QWidget):
         try:
             seq, summary = tbx.sequence_from_outputs(self.get_trigger_outputs())
         except Exception as e:
-            self.display_trigger_status(f"Error: {e}")
-            if self.logg is not None:
+            if self.logg is not None:  # errors go to the log only, not the trigger status line
                 self.logg.error(f"Trigger settings: {e}")
             return
         if getattr(self, "_trace_window", None) is None:
@@ -387,7 +386,6 @@ class ControlPanel(QWidget):
             ts.save_all(self._trigger_schemes)
             return True
         except Exception as e:
-            self.display_trigger_status(f"Error saving schemes: {e}")
             if self.logg is not None:
                 self.logg.error(f"Saving trigger schemes: {e}")
             return False
