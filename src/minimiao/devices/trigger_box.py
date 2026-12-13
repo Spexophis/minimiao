@@ -661,6 +661,33 @@ def _analog_channel(o):
     return AnalogRamp(ch, start_ms=start, stop_ms=stop, start_mv=mv[0], stop_mv=mv[1])
 
 
+LOAD_WARN_CHANNELS = 4  # with this many active channels (or any analog output) a 20 kHz clock is risky
+
+
+def load_warning(seq: "Sequence") -> Optional[str]:
+    """
+    A warning (or None) when the sequence runs the box at its safe-maximum clock (>= 20 kHz) while
+    analog outputs or many channels are active: the box can then fall behind and lose pulses
+    (observed: one camera edge missing). The clock is set by the shortest PWM pulse (>= 2 ticks).
+    """
+    if seq.sysclk_hz < SAFE_SYSCLK_HZ:
+        return None
+    active = [c for c in seq.channels if c.enabled]
+    n_ana = sum(1 for c in active if c.kind == "ana")
+    if not n_ana and len(active) < LOAD_WARN_CHANNELS:
+        return None
+    pwm = [c for c in active if isinstance(c, DigitalPulse)]
+    short = min(pwm, key=lambda c: c.width_us) if pwm else None
+    hint = ""
+    if short is not None:
+        hint = (f" The clock is set by the {short.width_us / 1000:g} ms pulses on DO#{short.channel}; widen them "
+                f"(e.g. 0.5 ms -> {max(1000, int(2e6 // 500))} Hz clock) if the receiving device only needs the "
+                f"rising edge, as the camera does.")
+    return (f"TriggerBox runs at {seq.sysclk_hz} Hz (its safe maximum) with {len(active)} channel(s) active"
+            + (f", {n_ana} of them analog" if n_ana else "")
+            + ": pulses may be lost (e.g. one camera frame missing)." + hint)
+
+
 def describe_outputs(summary) -> str:
     """One-line description of a sequence_from_outputs summary (for the GUI / log)."""
     parts = []

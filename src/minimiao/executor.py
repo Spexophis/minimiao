@@ -182,6 +182,9 @@ class CommandExecutor(QObject, DMDControlMixin):
             return
         desc = tbx.describe_outputs(summary)
         total = max(s["end_ms"] for s in summary)
+        warn = tbx.load_warning(seq)
+        if warn:
+            self.logg.warning(warn)
         self.logg.info(f"Firing TriggerBox ({seq.sysclk_hz} Hz clock, {total:g} ms): {desc}")
         self.ctrl_panel.display_trigger_status(f"Firing... {desc}")
 
@@ -280,6 +283,9 @@ class CommandExecutor(QObject, DMDControlMixin):
         except Exception as e:
             self.logg.error(f"{name}: invalid settings: {e}")
             return None
+        warn = tbx.load_warning(p["seq"])
+        if warn:
+            self.logg.warning(f"{name}: {warn}")
         # ---- 2. prepare the devices
         try:
             if getattr(self.viewer, "live_worker", None) is not None:
