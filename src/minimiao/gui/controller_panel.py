@@ -346,9 +346,9 @@ class ControlPanel(QWidget):
             if self.logg is not None:  # errors go to the log only, not the trigger status line
                 self.logg.error(f"Trigger settings: {e}")
             return
-        warn = tbx.load_warning(seq)
-        if warn and self.logg is not None:
-            self.logg.warning(warn)
+        for warn in tbx.sequence_warnings(seq):
+            if self.logg is not None:
+                self.logg.warning(warn)
         if getattr(self, "_trace_window", None) is None:
             self._trace_window = TriggerTraceWindow()
         self._trace_window.show_sequence(seq, summary)

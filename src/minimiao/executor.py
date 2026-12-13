@@ -182,8 +182,7 @@ class CommandExecutor(QObject, DMDControlMixin):
             return
         desc = tbx.describe_outputs(summary)
         total = max(s["end_ms"] for s in summary)
-        warn = tbx.load_warning(seq)
-        if warn:
+        for warn in tbx.sequence_warnings(seq):
             self.logg.warning(warn)
         self.logg.info(f"Firing TriggerBox ({seq.sysclk_hz} Hz clock, {total:g} ms): {desc}")
         self.ctrl_panel.display_trigger_status(f"Firing... {desc}")
@@ -283,9 +282,13 @@ class CommandExecutor(QObject, DMDControlMixin):
         except Exception as e:
             self.logg.error(f"{name}: invalid settings: {e}")
             return None
-        warn = tbx.load_warning(p["seq"])
-        if warn:
+        for warn in tbx.sequence_warnings(p["seq"]):
             self.logg.warning(f"{name}: {warn}")
+        n_rows = [o for o in p["trigger_outputs"] if o.get("kind") != "analog" and int(o["n_pulses"]) > 0]
+        if n_rows and not any(int(o["n_pulses"]) == p["n_frames"] for o in n_rows):
+            rows = ", ".join("DO#{} N={}".format(o["channel"], o["n_pulses"]) for o in n_rows)
+            self.logg.warning(f"{name}: Frame # is {p['n_frames']} but no DO row has N = {p['n_frames']} ({rows}): "
+                              f"set the camera trigger row's N to Frame #, or stacks will be short or cut off")
         # ---- 2. prepare the devices
         try:
             if getattr(self.viewer, "live_worker", None) is not None:
@@ -341,9 +344,12 @@ class CommandExecutor(QObject, DMDControlMixin):
                 time.sleep(max(0.0, settle_s - (time.perf_counter() - t0 - info["t_slm_s"])))
                 info["wait_ms"] = settle_s * 1e3
             info["t_trigger_s"] = time.perf_counter() - t0
-            tb.execute(p["seq"], wait=True)
+            try:
+                tb.execute(p["seq"], wait=True, abort=self._task_abort)   # Esc stops the box mid-sequence
+            except tbx.SequenceAborted:
+                info["aborted"] = True
             info["t_trigger_done_s"] = time.perf_counter() - t0
-            t_end = time.perf_counter() + self.FRAME_WAIT_S
+            t_end = time.perf_counter() + (0.0 if info.get("aborted") else self.FRAME_WAIT_S)
             while time.perf_counter() < t_end:
                 if (cam.recording_progress() or {}).get("n_frames", 0) >= n:
                     break
@@ -354,7 +360,9 @@ class CommandExecutor(QObject, DMDControlMixin):
         info.update({"frames_received": got, "frames_dropped": summary.get("n_dropped", 0),
                      "dropped_frame_nrs": summary.get("dropped_frame_nrs", []),
                      "complete": got >= n, "error": summary.get("error")})
-        if got < n:
+        if info.get("aborted"):
+            info["note"] = f"aborted during the trigger sequence after {got} of {n} frames; stack saved as it is"
+        elif got < n:
             info["note"] = f"{n - got} frame(s) missing after the trigger sequence; stack saved as it is"
             self.logg.warning(f"{fname}: {got} of {n} frames; stack saved as it is")
         return info
@@ -393,12 +401,20 @@ class CommandExecutor(QObject, DMDControlMixin):
                 info["power_mw"] = pw
                 info.update(step.get("info") or {})
                 meta["stacks"].append(info)
+                if info.get("aborted"):
+                    meta["status"] = "aborted"
+                    self.logg.info(f"{p['name']} aborted during {step['file']}; it was saved as it is")
+                    ru.write_json(json_path, meta)
+                    break
                 if not info["complete"]:
                     meta["warnings"].append(f"{step['file']}: {info['frames_received']} of "
                                             f"{info['frames_expected']} frames")
                 ru.write_json(json_path, meta)
             else:
                 meta["status"] = "complete"
+        except tbx.SequenceAborted:
+            meta["status"] = "aborted"
+            self.logg.info(f"{p['name']} aborted during a trigger sequence; that stack was saved as it is")
         except Exception as e:
             meta["status"] = f"error: {e}"
             self.logg.error(f"{p['name']} error: {e}")
