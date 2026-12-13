@@ -554,6 +554,7 @@ class KinetixCamera:
                     + (f", a new file every {frames_per_file} frames" if frames_per_file else "")
                     + (f", {max_frames} frames in total" if max_frames else ""))
         self.recorder.start()
+        time.sleep(0.1)  # let the camera finish arming before any trigger edge arrives
         self.logg.info(f"Recording to {path} ({mode}; up to {self.recorder.max_queue_bytes / 2 ** 30:.1f} GB "
                        f"of frames can wait in RAM for the disk)")
 
