@@ -618,6 +618,15 @@ class ControlPanel(QWidget):
         step_sizes = self.QDoubleSpinBox_step_z.value()
         return axis_origins, axis_lengths, step_sizes  # single z axis, in um
 
+    @pyqtSlot()
+    def release_laser_buttons(self):
+        """All laser ON buttons up (the lasers are back in digital modulation)."""
+        for b in (self.QPushButton_laser_405, self.QPushButton_laser_488_0, self.QPushButton_laser_488_1,
+                  self.QPushButton_laser_561):
+            b.blockSignals(True)
+            b.setChecked(False)
+            b.blockSignals(False)
+
     @pyqtSlot(bool)
     def set_laser_405(self, checked: bool):
         power = self.QDoubleSpinBox_laserpower_405.value()

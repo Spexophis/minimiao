@@ -30,6 +30,7 @@ class CommandExecutor(QObject):
     sig_cal_status = pyqtSignal(str)
     sig_corr_pos = pyqtSignal(int)
     sig_focus_z = pyqtSignal(float)  # new piezo origin (um)
+    sig_release_laser_buttons = pyqtSignal()
 
     def __init__(self, dev, cwd, cmp, path, config, logg=None, cf=None):
         super().__init__()
@@ -68,6 +69,7 @@ class CommandExecutor(QObject):
         self.ctrl_panel.Signal_corr_calibrate.connect(self.calibrate_collar)
         self.ctrl_panel.Signal_focus_find.connect(self.find_focus)
         self.sig_focus_z.connect(self.ctrl_panel.set_piezo_origin)
+        self.sig_release_laser_buttons.connect(self.ctrl_panel.release_laser_buttons)
         self.sig_corr_pos.connect(self.ctrl_panel.display_obj_corr_position)
         # Piezo
         self.ctrl_panel.Signal_piezo_move.connect(self.set_piezo_positions)
@@ -105,6 +107,7 @@ class CommandExecutor(QObject):
             self.reset_galvo_positions()
             self.reset_piezo_positions()
             self.laser_lists = list(self.devs.laser.lasers.keys())
+            self.lasers_standby(initial=True)  # all lasers on, digital modulation
             self.ao_panel.QComboBox_dms.addItem(self.devs.dfm.dm_model)
             for i in range(len(self.devs.dfm.dm_cmd)):
                 self.ao_panel.QComboBox_cmd.addItem(f"{i}")
@@ -408,119 +411,85 @@ class CommandExecutor(QObject):
         return_time = self.ctrl_panel.get_piezo_scan_time()
         self.trg.update_piezo_scan_parameters(axis_lengths, step_sizes, axis_origins, return_time)
 
-    # 561 nm laser: TTL on DO line 3 (trigger channel 3, like the 488 readout),
-    # power as an analog voltage on ao3; the panel value is in % (100 % = 5 V)
+    # ------------------------------------------------------------------
+    # Lasers: all on for the whole session (switched off only when the
+    # program closes). Idle and in scans they are in digital modulation (the
+    # scan TTLs give the light); the ON button switches a laser to constant
+    # power, OFF back to modulation.
+    # Trigger channel -> laser: 0 405, 1 488 #0, 2 488 #1 (Cobolt), 3 561 nm
+    # (TTL on DO line 3, power as a voltage on ao3; panel value %, 100 % = 5 V).
+    # ------------------------------------------------------------------
+    LASER_NAMES = ("405", "488_0", "488_1", "561")
     LASER_561 = "561"
     LASER_561_CH = 3
 
     def _laser_561_volts(self, power):
         return float(power) / 100.0 * self.devs.daq.laser_561_max_v
 
-    def _set_561(self, on: bool, power=0.0, ttl_high=False):
-        """561 power on ao3 (0 when off) and, for manual use, its TTL line."""
+    def _set_561(self, power, ttl_high=False):
+        """561 power on ao3 and its TTL line (high = constant light; low = the
+        scans' TTL decides). Not while a scan owns the DAQ outputs."""
         daq = self.devs.daq
         if daq.busy():
             self.logg.warning("561 nm laser not changed now: a scan is running")
             return
         try:
-            daq.set_laser_power(self._laser_561_volts(power) if on else 0.0)
-            daq.set_digital_line(self.LASER_561_CH, bool(on and ttl_high))
+            daq.set_laser_power(self._laser_561_volts(power))
+            daq.set_digital_line(self.LASER_561_CH, bool(ttl_high))
         except Exception as e:
             self.logg.error(f"561 nm Laser Error: {e}")
 
+    def _cobolt_names(self):
+        return [n for n in self.LASER_NAMES[:3] if n in getattr(self.devs.laser, "lasers", {})]
+
+    def lasers_standby(self, initial=False):
+        """Every laser in digital modulation at its panel power (on; light only
+        from the scan TTLs). At start-up the lasers are also switched on."""
+        pws = self.ctrl_panel.get_cobolt_laser_power("all")
+        names = self._cobolt_names()
+        try:
+            self.devs.laser.set_modulation_mode(names, [pws[self.LASER_NAMES.index(n)] for n in names])
+            if initial:
+                self.devs.laser.laser_on("all")
+        except Exception as e:
+            self.logg.error(f"Cobolt Laser Error: {e}")
+        self._set_561(pws[self.LASER_561_CH], ttl_high=False)
+        if initial:
+            self.logg.info(f"Lasers on, digital modulation: {', '.join(names + [self.LASER_561])}")
+
     @pyqtSlot(list, bool, float)
     def set_laser(self, laser: list, sw: bool, pw: float):
-        if self.LASER_561 in laser:  # manual on / off: power + TTL held high (CW)
-            self._set_561(sw, pw, ttl_high=True)
-            laser = [ln for ln in laser if ln != self.LASER_561]
-            if not laser:
-                return
-        if sw:
+        """ON button: constant power. OFF button: back to digital modulation
+        (the laser stays on)."""
+        for name in laser:
+            if name == self.LASER_561:
+                self._set_561(pw, ttl_high=sw)
+                continue
             try:
-                self.devs.laser.set_constant_power(laser, [pw])
-                self.devs.laser.laser_on(laser)
-            except Exception as e:
-                self.logg.error(f"Cobolt Laser Error: {e}")
-        else:
-            try:
-                self.devs.laser.laser_off(laser)
-            except Exception as e:
-                self.logg.error(f"Cobolt Laser Error: {e}")
-
-    def _pmt(self):
-        pmt = getattr(self.devs, "pmt", None)
-        if pmt is None:
-            self.logg.error("PMT1001 is not connected")
-        return pmt
-
-    def _show_pmt_status(self):
-        pmt = getattr(self.devs, "pmt", None)
-        if pmt is None:
-            self.ctrl_panel.display_pmt_status(None, False)
-            return
-        try:
-            self.ctrl_panel.display_pmt_status(pmt.get_gain_volts(), pmt.is_enabled())
-        except Exception as e:
-            self.logg.error(f"PMT Error: {e}")
-
-    @pyqtSlot(float, float, float)
-    def set_pmt_settings(self, gain: float, bandwidth: float, offset: float):
-        """Send gain (%), bandwidth (Hz) and output offset (V) to the PMT."""
-        pmt = self._pmt()
-        if pmt is not None:
-            try:
-                pmt.set_bandwidth(bandwidth)
-                pmt.set_offset(offset)
-                pmt.set_gain(gain)
-            except Exception as e:
-                self.logg.error(f"PMT Error: {e}")
-        self._show_pmt_status()
-
-    @pyqtSlot(bool, float, float, float)
-    def set_pmt_enable(self, on: bool, gain: float, bandwidth: float, offset: float):
-        """PMT on: send the panel settings, then switch the high voltage on. Off: switch it off."""
-        pmt = self._pmt()
-        if pmt is not None:
-            try:
-                if on:
-                    pmt.set_bandwidth(bandwidth)
-                    pmt.set_offset(offset)
-                    pmt.set_gain(gain)
-                    pmt.enable(True)
+                if sw:
+                    self.devs.laser.set_constant_power([name], [pw])
                 else:
-                    pmt.enable(False)
+                    self.devs.laser.set_modulation_mode([name], [pw])
+                self.devs.laser.laser_on([name])
             except Exception as e:
-                self.logg.error(f"PMT Error: {e}")
-        self._show_pmt_status()
+                self.logg.error(f"Cobolt Laser Error: {e}")
 
     def set_lasers(self, lasers):
-        """Lasers of a scan (trigger channels): the Cobolt lasers (0 - 2) in
-        modulation mode; the 561 nm laser (3) gets its power on ao3, its TTL
-        comes from the scan's trigger line 3."""
-        pws = self.ctrl_panel.get_cobolt_laser_power("all")
-        ln = []
-        pw = []
-        for ls in lasers:
-            if ls == self.LASER_561_CH:
-                continue
-            ln.append(self.laser_lists[ls])
-            pw.append(pws[ls])
-        if self.LASER_561_CH in lasers:
-            self._set_561(True, pws[self.LASER_561_CH], ttl_high=False)
-        if not ln:
-            return
-        try:
-            self.devs.laser.set_modulation_mode(ln, pw)
-            self.devs.laser.laser_on(ln)
-        except Exception as e:
-            self.logg.error(f"Cobolt Laser Error: {e}")
+        """Before a scan: every laser back to digital modulation (a laser left
+        on constant power would shine through the scan; its ON button is
+        released), at the panel powers; the scan's TTLs of ``lasers`` (trigger
+        channels) give the light."""
+        self.lasers_standby()
+        self.sig_release_laser_buttons.emit()
 
     def lasers_off(self):
-        try:
-            self.devs.laser.laser_off("all")
-        except Exception as e:
-            self.logg.error(f"Cobolt Laser Error: {e}")
-        self._set_561(False)
+        """After a scan: nothing to switch - the lasers stay on in digital
+        modulation and the scan TTLs have ended (the 561 TTL line is set low)."""
+        if not self.devs.daq.busy():
+            try:
+                self.devs.daq.set_digital_line(self.LASER_561_CH, False)
+            except Exception as e:
+                self.logg.error(f"561 nm Laser Error: {e}")
 
     @pyqtSlot(int)
     def update_daq_sample_rate(self, sr: int):
