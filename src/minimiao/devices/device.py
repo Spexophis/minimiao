@@ -46,12 +46,7 @@ class DeviceManager:
 
     def close(self):
         try:
-            self.laser.close()  # the Cobolt lasers off
-        except Exception as e:
-            self.logg.error(f"{e}")
-        try:  # the 561 nm laser off: no power, TTL low
-            self.daq.set_laser_power(0.0)
-            self.daq.set_digital_line(3, False)
+            self.laser.close()  # all lasers off
         except Exception as e:
             self.logg.error(f"{e}")
         try:

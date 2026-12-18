@@ -412,67 +412,44 @@ class CommandExecutor(QObject):
         self.trg.update_piezo_scan_parameters(axis_lengths, step_sizes, axis_origins, return_time)
 
     # ------------------------------------------------------------------
-    # Lasers: all on for the whole session (switched off only when the
-    # program closes). Idle and in scans they are in digital modulation (the
-    # scan TTLs give the light); the ON button switches a laser to constant
-    # power, OFF back to modulation.
-    # Trigger channel -> laser: 0 405, 1 488 #0, 2 488 #1 (Cobolt), 3 561 nm
-    # (TTL on DO line 3, power as a voltage on ao3; panel value %, 100 % = 5 V).
+    # Lasers (all Cobolt: 405, 488 #0, 488 #1 06-MLD, 561 06-DPL): all on for
+    # the whole session, switched off only when the program closes. Idle and in
+    # scans they are in digital modulation (the scan TTLs give the light); the
+    # ON button switches a laser to constant power, OFF back to modulation.
+    # Trigger channel -> laser: 0 405, 1 488_0, 2 488_1, 3 561 (config keys).
     # ------------------------------------------------------------------
     LASER_NAMES = ("405", "488_0", "488_1", "561")
-    LASER_561 = "561"
-    LASER_561_CH = 3
 
-    def _laser_561_volts(self, power):
-        return float(power) / 100.0 * self.devs.daq.laser_561_max_v
-
-    def _set_561(self, power, ttl_high=False):
-        """561 power on ao3 and its TTL line (high = constant light; low = the
-        scans' TTL decides). Not while a scan owns the DAQ outputs."""
-        daq = self.devs.daq
-        if daq.busy():
-            self.logg.warning("561 nm laser not changed now: a scan is running")
-            return
-        try:
-            daq.set_laser_power(self._laser_561_volts(power))
-            daq.set_digital_line(self.LASER_561_CH, bool(ttl_high))
-        except Exception as e:
-            self.logg.error(f"561 nm Laser Error: {e}")
-
-    def _cobolt_names(self):
-        return [n for n in self.LASER_NAMES[:3] if n in getattr(self.devs.laser, "lasers", {})]
+    def _laser_names(self):
+        """Configured lasers in trigger-channel order (those that connected)."""
+        return [n for n in self.LASER_NAMES if n in getattr(self.devs.laser, "lasers", {})]
 
     def lasers_standby(self, initial=False):
         """Every laser in digital modulation at its panel power (on; light only
         from the scan TTLs). At start-up the lasers are also switched on."""
         pws = self.ctrl_panel.get_cobolt_laser_power("all")
-        names = self._cobolt_names()
+        names = self._laser_names()
         try:
             self.devs.laser.set_modulation_mode(names, [pws[self.LASER_NAMES.index(n)] for n in names])
             if initial:
                 self.devs.laser.laser_on("all")
         except Exception as e:
             self.logg.error(f"Cobolt Laser Error: {e}")
-        self._set_561(pws[self.LASER_561_CH], ttl_high=False)
         if initial:
-            self.logg.info(f"Lasers on, digital modulation: {', '.join(names + [self.LASER_561])}")
+            self.logg.info(f"Lasers on, digital modulation: {', '.join(names)}")
 
     @pyqtSlot(list, bool, float)
     def set_laser(self, laser: list, sw: bool, pw: float):
         """ON button: constant power. OFF button: back to digital modulation
         (the laser stays on)."""
-        for name in laser:
-            if name == self.LASER_561:
-                self._set_561(pw, ttl_high=sw)
-                continue
-            try:
-                if sw:
-                    self.devs.laser.set_constant_power([name], [pw])
-                else:
-                    self.devs.laser.set_modulation_mode([name], [pw])
-                self.devs.laser.laser_on([name])
-            except Exception as e:
-                self.logg.error(f"Cobolt Laser Error: {e}")
+        try:
+            if sw:
+                self.devs.laser.set_constant_power(laser, [pw] * len(laser))
+            else:
+                self.devs.laser.set_modulation_mode(laser, [pw] * len(laser))
+            self.devs.laser.laser_on(laser)
+        except Exception as e:
+            self.logg.error(f"Cobolt Laser Error: {e}")
 
     def set_lasers(self, lasers):
         """Before a scan: every laser back to digital modulation (a laser left
@@ -484,12 +461,8 @@ class CommandExecutor(QObject):
 
     def lasers_off(self):
         """After a scan: nothing to switch - the lasers stay on in digital
-        modulation and the scan TTLs have ended (the 561 TTL line is set low)."""
-        if not self.devs.daq.busy():
-            try:
-                self.devs.daq.set_digital_line(self.LASER_561_CH, False)
-            except Exception as e:
-                self.logg.error(f"561 nm Laser Error: {e}")
+        modulation and the scan TTLs have ended. Lasers are switched off only
+        when the program closes."""
 
     @pyqtSlot(int)
     def update_daq_sample_rate(self, sr: int):
