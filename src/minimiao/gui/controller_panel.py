@@ -177,6 +177,7 @@ class ControlPanel(QWidget):
         laser_405_scroll_area, laser_405_scroll_layout = cw.create_scroll_area()
         laser_488_0_scroll_area, laser_488_0_scroll_layout = cw.create_scroll_area()
         laser_488_1_scroll_area, laser_488_1_scroll_layout = cw.create_scroll_area()
+        laser_561_scroll_area, laser_561_scroll_layout = cw.create_scroll_area()
 
         self.QRadioButton_laser_405 = cw.RadioButtonWidget('405 nm')
         self.QDoubleSpinBox_laserpower_405 = cw.DoubleSpinBoxWidget(0, 120, 0.1, 1, 0.0)
@@ -187,6 +188,9 @@ class ControlPanel(QWidget):
         self.QRadioButton_laser_488_1 = cw.RadioButtonWidget('488 nm #1')
         self.QDoubleSpinBox_laserpower_488_1 = cw.DoubleSpinBoxWidget(0, 72, 0.1, 1, 0.0)
         self.QPushButton_laser_488_1 = cw.PushButtonWidget('ON', checkable=True)
+        self.QRadioButton_laser_561 = cw.RadioButtonWidget('561 nm')
+        self.QDoubleSpinBox_laserpower_561 = cw.DoubleSpinBoxWidget(0, 100, 0.1, 1, 0.0)
+        self.QPushButton_laser_561 = cw.PushButtonWidget('ON', checkable=True)
 
         laser_405_scroll_layout.addRow(self.QRadioButton_laser_405, self.QDoubleSpinBox_laserpower_405)
         laser_405_scroll_layout.addRow(self.QPushButton_laser_405)
@@ -194,11 +198,15 @@ class ControlPanel(QWidget):
         laser_488_0_scroll_layout.addRow(self.QPushButton_laser_488_0)
         laser_488_1_scroll_layout.addRow(self.QRadioButton_laser_488_1, self.QDoubleSpinBox_laserpower_488_1)
         laser_488_1_scroll_layout.addRow(self.QPushButton_laser_488_1)
+        laser_561_scroll_layout.addRow(self.QRadioButton_laser_561, self.QDoubleSpinBox_laserpower_561)
+        laser_561_scroll_layout.addRow(self.QPushButton_laser_561)
 
         group_layout = QHBoxLayout(group)
         group_layout.addWidget(laser_405_scroll_area)
         group_layout.addWidget(laser_488_0_scroll_area)
         group_layout.addWidget(laser_488_1_scroll_area)
+        group_layout.addWidget(laser_561_scroll_area)
+
         group.setLayout(group_layout)
         return group
 
@@ -248,15 +256,17 @@ class ControlPanel(QWidget):
         self.QDoubleSpinBox_ttl_stop_off_488 = cw.DoubleSpinBoxWidget(0, 50, 0.001, 5, 0.032)
         self.QDoubleSpinBox_ttl_start_read_488 = cw.DoubleSpinBoxWidget(0, 50, 0.001, 5, 0.008)
         self.QDoubleSpinBox_ttl_stop_read_488 = cw.DoubleSpinBoxWidget(0, 50, 0.001, 5, 0.032)
+        self.QDoubleSpinBox_ttl_start_read_561 = cw.DoubleSpinBoxWidget(0, 50, 0.001, 5, 0.008)
+        self.QDoubleSpinBox_ttl_stop_read_561 = cw.DoubleSpinBoxWidget(0, 50, 0.001, 5, 0.032)
         self.QDoubleSpinBox_ttl_start_apd = cw.DoubleSpinBoxWidget(0, 50, 0.001, 5, 0.008)
         self.QDoubleSpinBox_ttl_stop_apd = cw.DoubleSpinBoxWidget(0, 50, 0.001, 5, 0.032)
-        self.QDoubleSpinBox_ttl_start_pmt = cw.DoubleSpinBoxWidget(0, 50, 0.001, 5, 0.008)
-        self.QDoubleSpinBox_ttl_stop_pmt = cw.DoubleSpinBoxWidget(0, 50, 0.001, 5, 0.032)
+        # self.QDoubleSpinBox_ttl_start_pmt = cw.DoubleSpinBoxWidget(0, 50, 0.001, 5, 0.008)
+        # self.QDoubleSpinBox_ttl_stop_pmt = cw.DoubleSpinBoxWidget(0, 50, 0.001, 5, 0.032)
 
         daq_scroll_layout.addWidget(cw.LabelWidget(str('Sample Rate / KS/s')), 0, 0, 1, 1)
-        daq_scroll_layout.addWidget(self.QPushButton_reset_daq, 0, 1, 1, 1)
+        daq_scroll_layout.addWidget(self.QPushButton_plot_trigger, 0, 1, 1, 1)
         daq_scroll_layout.addWidget(self.QSpinBox_daq_sample_rate, 1, 0, 1, 1)
-        daq_scroll_layout.addWidget(self.QPushButton_plot_trigger, 2, 0, 1, 1)
+        daq_scroll_layout.addWidget(self.QPushButton_reset_daq, 2, 0, 1, 1)
         daq_scroll_layout.addWidget(cw.LabelWidget(str('From / s')), 1, 1, 1, 1)
         daq_scroll_layout.addWidget(cw.LabelWidget(str('To / s')), 2, 1, 1, 1)
         daq_scroll_layout.addWidget(cw.LabelWidget(str('DO#0 - L405')), 0, 2, 1, 1)
@@ -268,12 +278,12 @@ class ControlPanel(QWidget):
         daq_scroll_layout.addWidget(cw.LabelWidget(str('DO#2 - L488')), 0, 5, 1, 1)
         daq_scroll_layout.addWidget(self.QDoubleSpinBox_ttl_start_read_488, 1, 5, 1, 1)
         daq_scroll_layout.addWidget(self.QDoubleSpinBox_ttl_stop_read_488, 2, 5, 1, 1)
-        daq_scroll_layout.addWidget(cw.LabelWidget(str('DO#3 - APD')), 0, 6, 1, 1)
-        daq_scroll_layout.addWidget(self.QDoubleSpinBox_ttl_start_apd, 1, 6, 1, 1)
-        daq_scroll_layout.addWidget(self.QDoubleSpinBox_ttl_stop_apd, 2, 6, 1, 1)
-        daq_scroll_layout.addWidget(cw.LabelWidget(str('PMT Gate')), 0, 7, 1, 1)
-        daq_scroll_layout.addWidget(self.QDoubleSpinBox_ttl_start_pmt, 1, 7, 1, 1)
-        daq_scroll_layout.addWidget(self.QDoubleSpinBox_ttl_stop_pmt, 2, 7, 1, 1)
+        daq_scroll_layout.addWidget(cw.LabelWidget(str('DO#3 - L561')), 0, 6, 1, 1)
+        daq_scroll_layout.addWidget(self.QDoubleSpinBox_ttl_start_read_561, 1, 6, 1, 1)
+        daq_scroll_layout.addWidget(self.QDoubleSpinBox_ttl_stop_read_561, 2, 6, 1, 1)
+        daq_scroll_layout.addWidget(cw.LabelWidget(str('DO#4 - APD')), 0, 7, 1, 1)
+        daq_scroll_layout.addWidget(self.QDoubleSpinBox_ttl_start_apd, 1, 7, 1, 1)
+        daq_scroll_layout.addWidget(self.QDoubleSpinBox_ttl_stop_apd, 2, 7, 1, 1)
 
         group_layout = QVBoxLayout(group)
         group_layout.addWidget(daq_scroll_area)
@@ -285,13 +295,12 @@ class ControlPanel(QWidget):
         acq_scroll_area, acq_scroll_layout = cw.create_scroll_area("G")
 
         self.QComboBox_pmt_mode = cw.ComboBoxWidget(list_items=["Digital PMT", "Analog PMT", "None"])
-        self.QComboBox_live_modes = cw.ComboBoxWidget(list_items=["RESOLFT Scan", "Point Scan", "PSF XZ", "PSF YZ"])
+        self.QComboBox_live_modes = cw.ComboBoxWidget(list_items=["Point Scan", "RESOLFT Scan", "PSF XZ", "PSF YZ"])
         self.QPushButton_video = cw.PushButtonWidget("Video", checkable=True)
         self.QPushButton_save_live_timing_presets = cw.PushButtonWidget("Save Live TTLs")
-        self.QComboBox_acquisition_modes = cw.ComboBoxWidget(list_items=["RESOLFT Scan 2D", "Point Scan 2D",
-                                                                         "Point Scan 3D",
-                                                                         "Labeling Measurement",
-                                                                         "PSF XZ", "PSF YZ"])
+        self.QComboBox_acquisition_modes = cw.ComboBoxWidget(list_items=["Point Scan 2D", "RESOLFT Scan 2D",
+                                                                         "Point Scan 3D", "RESOLFT Scan 3D",
+                                                                         "Labeling Measurement", "PSF XZ", "PSF YZ"])
         self.QSpinBox_acquisition_number = cw.SpinBoxWidget(1, 999, 1, 1)
         self.QPushButton_acquire = cw.PushButtonWidget('Acquire')
         self.QPushButton_save_acquisition_timing_presets = cw.PushButtonWidget("Save Acq TTLs")
@@ -339,9 +348,10 @@ class ControlPanel(QWidget):
         self.QPushButton_corr_calibrate.clicked.connect(self.calibrate_corr)
         self.QPushButton_focus_finding.clicked.connect(self.find_focus)
         self.QDoubleSpinBox_stage_z.valueChanged.connect(self.set_piezo_z)
+        self.QPushButton_laser_405.clicked.connect(self.set_laser_405)
         self.QPushButton_laser_488_0.clicked.connect(self.set_laser_488_0)
         self.QPushButton_laser_488_1.clicked.connect(self.set_laser_488_1)
-        self.QPushButton_laser_405.clicked.connect(self.set_laser_405)
+        self.QPushButton_laser_561.clicked.connect(self.set_laser_561)
         self.QPushButton_pmt_on.clicked.connect(self.set_pmt_on)
         self.QPushButton_pmt_apply.clicked.connect(self.apply_pmt_settings)
         self.QSpinBox_daq_sample_rate.valueChanged.connect(self.update_daq)
@@ -562,6 +572,7 @@ class ControlPanel(QWidget):
 
     def display_stand_z_position(self, pos):
         self.QLCDNumber_stand_z.display(pos)
+        self.QSpinBox_stand_z.setValue(pos)
 
     @pyqtSlot()
     def set_obj_corr(self):
@@ -609,6 +620,11 @@ class ControlPanel(QWidget):
         return axis_origins, axis_lengths, step_sizes  # single z axis, in um
 
     @pyqtSlot(bool)
+    def set_laser_405(self, checked: bool):
+        power = self.QDoubleSpinBox_laserpower_405.value()
+        self.Signal_set_laser.emit(["405"], checked, power)
+
+    @pyqtSlot(bool)
     def set_laser_488_0(self, checked: bool):
         power = self.QDoubleSpinBox_laserpower_488_0.value()
         self.Signal_set_laser.emit(["488_0"], checked, power)
@@ -619,9 +635,9 @@ class ControlPanel(QWidget):
         self.Signal_set_laser.emit(["488_1"], checked, power)
 
     @pyqtSlot(bool)
-    def set_laser_405(self, checked: bool):
-        power = self.QDoubleSpinBox_laserpower_405.value()
-        self.Signal_set_laser.emit(["405"], checked, power)
+    def set_laser_561(self, checked: bool):
+        power = self.QDoubleSpinBox_laserpower_561.value()
+        self.Signal_set_laser.emit(["561"], checked, power)
 
     def get_pmt_settings(self):
         """(gain %, bandwidth Hz, output offset V) from the PMT panel."""

@@ -44,8 +44,8 @@ class NIDAQ:
         self.piezo_v = None  # last piezo command (V)
         self._ao_seq = None  # waveform and channels of the analog output task
         self._ao_channels = []
-        self.digital_output_channels = ["Dev1/port0/line0", "Dev1/port0/line1", "Dev1/port0/line2",
-                                        "Dev1/port0/line3", "Dev1/port0/line4", "Dev1/port0/line5"]
+        self.digital_output_channels = ["Dev1/port0/line0", "Dev1/port0/line1", "Dev1/port0/line2", "Dev1/port0/line3",
+                                        "Dev1/port0/line4"]
         self.apd_counter = ("/Dev1/ctr0", "/Dev1/PFI0")  # (counter, input terminal)
         self.pmt_counter = ("/Dev1/ctr1", "/Dev1/PFI3")
         self.pmt_analog_input = 0  # index into analog_input_channels
@@ -147,6 +147,21 @@ class NIDAQ:
                 task.write(pos)
                 if self.piezo_index in indices:
                     self.piezo_v = float(pos[list(indices).index(self.piezo_index)])
+                task.wait_until_done(WAIT_INFINITELY)
+                task.stop()
+        except nidaqmx.DaqWarning as e:
+            self.logg.warning("DaqWarning caught as exception: %s", e)
+            try:
+                assert e.error_code == DAQmxWarnings.STOPPED_BEFORE_DONE, "Unexpected error code: {}".format(
+                    e.error_code)
+            except AssertionError as ae:
+                self.logg.error("Assertion Error: %s", ae)
+
+    def set_laser_power(self, pw):
+        try:
+            with nidaqmx.Task() as task:
+                task.ao_channels.add_ao_voltage_chan(self.analog_output_channels[3], min_val=0., max_val=5.)
+                task.write(pw)
                 task.wait_until_done(WAIT_INFINITELY)
                 task.stop()
         except nidaqmx.DaqWarning as e:
