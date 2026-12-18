@@ -34,7 +34,10 @@ class NIDAQ:
         self.sample_rate = 50e3
         self.duty_cycle = float(0.5)
         self.mode = None
-        self.analog_output_channels = ["Dev1/ao0", "Dev1/ao1", "Dev1/ao2"]
+        # ao0 / ao1 galvo X / Y, ao2 piezo, ao3 561 nm laser power (0 - 5 V)
+        self.analog_output_channels = ["Dev1/ao0", "Dev1/ao1", "Dev1/ao2", "Dev1/ao3"]
+        self.laser_561_power_index = 3
+        self.laser_561_max_v = 5.0
         self.analog_input_channels = ["Dev1/ai0", "Dev1/ai1", "Dev1/ai2"]
         self.analog_reader = None
         self.analog_data = None
@@ -158,9 +161,12 @@ class NIDAQ:
                 self.logg.error("Assertion Error: %s", ae)
 
     def set_laser_power(self, pw):
+        """561 nm laser power: analog output ao3, 0 - 5 V (clipped)."""
+        pw = float(min(max(float(pw), 0.0), self.laser_561_max_v))
         try:
             with nidaqmx.Task() as task:
-                task.ao_channels.add_ao_voltage_chan(self.analog_output_channels[3], min_val=0., max_val=5.)
+                task.ao_channels.add_ao_voltage_chan(self.analog_output_channels[self.laser_561_power_index],
+                                                     min_val=0., max_val=self.laser_561_max_v)
                 task.write(pw)
                 task.wait_until_done(WAIT_INFINITELY)
                 task.stop()
@@ -171,6 +177,19 @@ class NIDAQ:
                     e.error_code)
             except AssertionError as ae:
                 self.logg.error("Assertion Error: %s", ae)
+
+    def set_digital_line(self, index, state: bool):
+        """Set one digital output line (Dev1/port0/line<index>) high or low, on
+        demand (e.g. the 561 nm laser TTL for manual on / off). Only while no
+        scan is running: the scans own the digital output then."""
+        try:
+            with nidaqmx.Task() as task:
+                task.do_channels.add_do_chan(self.digital_output_channels[index],
+                                             line_grouping=LineGrouping.CHAN_PER_LINE)
+                task.write(bool(state))
+                task.stop()
+        except nidaqmx.DaqWarning as e:
+            self.logg.warning("DaqWarning caught as exception: %s", e)
 
     def piezo_movable(self) -> bool:
         """True if the piezo can be moved now: no scan running, or a live scan

@@ -12,13 +12,15 @@ from minimiao import logger
 
 class TriggerSequence:
     # Digital timing channels (index into digital_starts / digital_ends, and the
-    # DAQ digital output line): 0 = 405, 1 = 488 off-switching, 2 = 488 readout,
-    # 3 = APD (DO line enabling the APD + its detection window),
-    # 5 = PMT detection window (no DO line). Index 4 is unused.
-    APD_CH = 3
-    PMT_CH = 5
-    # False when no PMT is used: its TTL window then does not count towards the
-    # pixel cycle and the PMT gate row repeats the APD gate
+    # DAQ digital output line Dev1/port0/line<n>): 0 = 405, 1 = 488 off-switching
+    # (488 #0), 2 = 488 readout (488 #1), 3 = 561 readout (second colour, used
+    # like the 488 readout), 4 = APD (DO line enabling the APD; its TTL window is
+    # the detection window).
+    LASER_CHS = (0, 1, 2, 3)
+    APD_CH = 4
+    # the PMT has no TTL window of its own: it is gated with the APD window
+    PMT_CH = APD_CH
+    # False when no PMT is used (kept for callers; the PMT gate is the APD gate)
     pmt_enabled = True
     # Point scan: compensate the galvo lag (first-order closed loop, bandwidth
     # galvo.gs.closed_loop_bandwidth_Hz): run at scan speed for run_in_tau time
@@ -120,8 +122,9 @@ class TriggerSequence:
         # daq
         self.sample_rate = sample_rate  # Hz
         # digital triggers
-        self.digital_starts = [0.00000, 0.00025, 0.0008, 0.0008, 0.0008, 0.0008]
-        self.digital_ends = [0.00020, 0.00075, 0.001, 0.001, 0.001, 0.001]
+        # 405, 488 off, 488 readout, 561 readout, APD window (s)
+        self.digital_starts = [0.00000, 0.00025, 0.0008, 0.0008, 0.0008]
+        self.digital_ends = [0.00020, 0.00075, 0.001, 0.001, 0.001]
         self.digital_starts = [int(digital_start * self.sample_rate) for digital_start in self.digital_starts]
         self.digital_ends = [int(digital_end * self.sample_rate) for digital_end in self.digital_ends]
         # galvo scanner
@@ -297,7 +300,7 @@ class TriggerSequence:
         """
         lasers = list(lasers)
         digital_channels = lasers + [self.APD_CH]
-        gate_chs = [self.APD_CH, self.PMT_CH] if self.pmt_enabled else [self.APD_CH, self.APD_CH]
+        gate_chs = [self.APD_CH, self.PMT_CH]  # APD and PMT: the same detection window
         cycle_samples = max(self.digital_ends[i] for i in lasers + gate_chs)
         laser_triggers = np.zeros((len(lasers), cycle_samples), dtype=np.uint8)
         for ln, ch in enumerate(lasers):

@@ -408,8 +408,33 @@ class CommandExecutor(QObject):
         return_time = self.ctrl_panel.get_piezo_scan_time()
         self.trg.update_piezo_scan_parameters(axis_lengths, step_sizes, axis_origins, return_time)
 
+    # 561 nm laser: TTL on DO line 3 (trigger channel 3, like the 488 readout),
+    # power as an analog voltage on ao3; the panel value is in % (100 % = 5 V)
+    LASER_561 = "561"
+    LASER_561_CH = 3
+
+    def _laser_561_volts(self, power):
+        return float(power) / 100.0 * self.devs.daq.laser_561_max_v
+
+    def _set_561(self, on: bool, power=0.0, ttl_high=False):
+        """561 power on ao3 (0 when off) and, for manual use, its TTL line."""
+        daq = self.devs.daq
+        if daq.busy():
+            self.logg.warning("561 nm laser not changed now: a scan is running")
+            return
+        try:
+            daq.set_laser_power(self._laser_561_volts(power) if on else 0.0)
+            daq.set_digital_line(self.LASER_561_CH, bool(on and ttl_high))
+        except Exception as e:
+            self.logg.error(f"561 nm Laser Error: {e}")
+
     @pyqtSlot(list, bool, float)
     def set_laser(self, laser: list, sw: bool, pw: float):
+        if self.LASER_561 in laser:  # manual on / off: power + TTL held high (CW)
+            self._set_561(sw, pw, ttl_high=True)
+            laser = [ln for ln in laser if ln != self.LASER_561]
+            if not laser:
+                return
         if sw:
             try:
                 self.devs.laser.set_constant_power(laser, [pw])
@@ -469,12 +494,21 @@ class CommandExecutor(QObject):
         self._show_pmt_status()
 
     def set_lasers(self, lasers):
+        """Lasers of a scan (trigger channels): the Cobolt lasers (0 - 2) in
+        modulation mode; the 561 nm laser (3) gets its power on ao3, its TTL
+        comes from the scan's trigger line 3."""
         pws = self.ctrl_panel.get_cobolt_laser_power("all")
         ln = []
         pw = []
         for ls in lasers:
+            if ls == self.LASER_561_CH:
+                continue
             ln.append(self.laser_lists[ls])
             pw.append(pws[ls])
+        if self.LASER_561_CH in lasers:
+            self._set_561(True, pws[self.LASER_561_CH], ttl_high=False)
+        if not ln:
+            return
         try:
             self.devs.laser.set_modulation_mode(ln, pw)
             self.devs.laser.laser_on(ln)
@@ -486,6 +520,7 @@ class CommandExecutor(QObject):
             self.devs.laser.laser_off("all")
         except Exception as e:
             self.logg.error(f"Cobolt Laser Error: {e}")
+        self._set_561(False)
 
     @pyqtSlot(int)
     def update_daq_sample_rate(self, sr: int):
@@ -672,8 +707,8 @@ class CommandExecutor(QObject):
     def plot_trigger(self):
         try:
             self.update_trigger_parameters()
-            # rows: 405, 488 off, 488 readout, APD enable, then the APD and PMT gates
-            dtr, dch, gts, dwl = self.trg.generate_digital_triggers([0, 1, 2])
+            # rows: 405, 488 off, 488 readout, 561 readout, APD enable, then the APD and PMT gates
+            dtr, dch, gts, dwl = self.trg.generate_digital_triggers(list(self.trg.LASER_CHS))
             rows = np.vstack((dtr, gts))
             self.viewer.plot_trace(rows[0], overlay=False)
             for i in range(rows.shape[0] - 1):

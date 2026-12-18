@@ -260,8 +260,6 @@ class ControlPanel(QWidget):
         self.QDoubleSpinBox_ttl_stop_read_561 = cw.DoubleSpinBoxWidget(0, 50, 0.001, 5, 0.032)
         self.QDoubleSpinBox_ttl_start_apd = cw.DoubleSpinBoxWidget(0, 50, 0.001, 5, 0.008)
         self.QDoubleSpinBox_ttl_stop_apd = cw.DoubleSpinBoxWidget(0, 50, 0.001, 5, 0.032)
-        # self.QDoubleSpinBox_ttl_start_pmt = cw.DoubleSpinBoxWidget(0, 50, 0.001, 5, 0.008)
-        # self.QDoubleSpinBox_ttl_stop_pmt = cw.DoubleSpinBoxWidget(0, 50, 0.001, 5, 0.032)
 
         daq_scroll_layout.addWidget(cw.LabelWidget(str('Sample Rate / KS/s')), 0, 0, 1, 1)
         daq_scroll_layout.addWidget(self.QPushButton_plot_trigger, 0, 1, 1, 1)
@@ -335,10 +333,11 @@ class ControlPanel(QWidget):
                 self.QDoubleSpinBox_ttl_start_on_405, self.QDoubleSpinBox_ttl_stop_on_405,
                 self.QDoubleSpinBox_ttl_start_off_488, self.QDoubleSpinBox_ttl_stop_off_488,
                 self.QDoubleSpinBox_ttl_start_read_488, self.QDoubleSpinBox_ttl_stop_read_488,
-                self.QDoubleSpinBox_ttl_start_apd, self.QDoubleSpinBox_ttl_stop_apd,
-                self.QDoubleSpinBox_ttl_start_pmt, self.QDoubleSpinBox_ttl_stop_pmt]:
+                self.QDoubleSpinBox_ttl_start_read_561, self.QDoubleSpinBox_ttl_stop_read_561,
+                self.QDoubleSpinBox_ttl_start_apd, self.QDoubleSpinBox_ttl_stop_apd]:
             box.valueChanged.connect(self.update_scan_summary)
-        for rb in (self.QRadioButton_laser_405, self.QRadioButton_laser_488_0, self.QRadioButton_laser_488_1):
+        for rb in (self.QRadioButton_laser_405, self.QRadioButton_laser_488_0, self.QRadioButton_laser_488_1,
+                   self.QRadioButton_laser_561):
             rb.toggled.connect(self.update_scan_summary)
         self.QComboBox_pmt_mode.currentIndexChanged.connect(self.update_scan_summary)
         self.QPushButton_stand_z.clicked.connect(self.get_stand_z)
@@ -445,7 +444,7 @@ class ControlPanel(QWidget):
 
     # timing constants of the scan generator (set by the executor from it)
     _scan_consts = {"tau_us": 159.2, "run_in_tau": 4.0, "lag_tau": 1.0, "line_settle_tau": 5.0,
-                    "pixel_settle_tau": 0.0, "apd_ch": 3, "pmt_ch": 5}
+                    "pixel_settle_tau": 0.0, "apd_ch": 4, "pmt_ch": 4}
 
     def set_scan_constants(self, **consts):
         self._scan_consts = {**self._scan_consts, **consts}
@@ -495,7 +494,7 @@ class ControlPanel(QWidget):
                                                    f"line {self._fmt_time(line)}; galvo ramp {ramp} us, "
                                                    f"flyback {fly} us (automatic)")
             _, ends = self.get_digital_parameters()
-            chs = self.get_lasers() + [c["apd_ch"]] + ([c["pmt_ch"]] if self.pmt_enabled() else [])
+            chs = self.get_lasers() + [c["apd_ch"]]  # the PMT uses the APD window
             ttl = max(ends[ch] for ch in chs) * 1e6
             cycle = c["pixel_settle_tau"] * tau + ttl + step_us
             line_r = nx * cycle + max(ret - step_us, 0) + c["line_settle_tau"] * tau
@@ -668,6 +667,8 @@ class ControlPanel(QWidget):
             lasers.append(1)
         if self.QRadioButton_laser_488_1.isChecked():
             lasers.append(2)
+        if self.QRadioButton_laser_561.isChecked():
+            lasers.append(3)
         return lasers
 
     def get_cobolt_laser_power(self, laser):
@@ -677,9 +678,11 @@ class ControlPanel(QWidget):
             return [self.QDoubleSpinBox_laserpower_488_0.value()]
         if laser == "488_1":
             return [self.QDoubleSpinBox_laserpower_488_1.value()]
-        if "all" == laser:
+        if laser == "561":
+            return [self.QDoubleSpinBox_laserpower_561.value()]
+        if "all" == laser:  # in trigger-channel order: 405, 488 #0, 488 #1, 561 (%)
             return [self.QDoubleSpinBox_laserpower_405.value(), self.QDoubleSpinBox_laserpower_488_0.value(),
-                    self.QDoubleSpinBox_laserpower_488_1.value()]
+                    self.QDoubleSpinBox_laserpower_488_1.value(), self.QDoubleSpinBox_laserpower_561.value()]
         return None
 
     @pyqtSlot(int)
@@ -705,18 +708,18 @@ class ControlPanel(QWidget):
         return self.QComboBox_pmt_mode.currentIndex() != 2
 
     def get_digital_parameters(self):
+        """TTL windows (s) in trigger-channel order (= DO line): 405, 488 off,
+        488 readout, 561 readout, APD (the detection window, also for the PMT)."""
         digital_starts = [self.QDoubleSpinBox_ttl_start_on_405.value(),
                           self.QDoubleSpinBox_ttl_start_off_488.value(),
                           self.QDoubleSpinBox_ttl_start_read_488.value(),
-                          self.QDoubleSpinBox_ttl_start_apd.value(),
-                          0.0,  # channel 4 unused
-                          self.QDoubleSpinBox_ttl_start_pmt.value()]
+                          self.QDoubleSpinBox_ttl_start_read_561.value(),
+                          self.QDoubleSpinBox_ttl_start_apd.value()]
         digital_ends = [self.QDoubleSpinBox_ttl_stop_on_405.value(),
                         self.QDoubleSpinBox_ttl_stop_off_488.value(),
                         self.QDoubleSpinBox_ttl_stop_read_488.value(),
-                        self.QDoubleSpinBox_ttl_stop_apd.value(),
-                        0.0,  # channel 4 unused
-                        self.QDoubleSpinBox_ttl_stop_pmt.value()]
+                        self.QDoubleSpinBox_ttl_stop_read_561.value(),
+                        self.QDoubleSpinBox_ttl_stop_apd.value()]
         return digital_starts, digital_ends
 
     @pyqtSlot()
@@ -755,8 +758,9 @@ class ControlPanel(QWidget):
             values.get("QDoubleSpinBox_ttl_start_apd", values.get("QDoubleSpinBox_ttl_start_mpd_h", 0)))
         self.QDoubleSpinBox_ttl_stop_apd.setValue(
             values.get("QDoubleSpinBox_ttl_stop_apd", values.get("QDoubleSpinBox_ttl_stop_mpd_h", 0)))
-        self.QDoubleSpinBox_ttl_start_pmt.setValue(values.get("QDoubleSpinBox_ttl_start_pmt", 0))
-        self.QDoubleSpinBox_ttl_stop_pmt.setValue(values.get("QDoubleSpinBox_ttl_stop_pmt", 0))
+        # presets from before the 561 nm laser have no 561 window: off
+        self.QDoubleSpinBox_ttl_start_read_561.setValue(values.get("QDoubleSpinBox_ttl_start_read_561", 0))
+        self.QDoubleSpinBox_ttl_stop_read_561.setValue(values.get("QDoubleSpinBox_ttl_stop_read_561", 0))
 
     @pyqtSlot(str)
     def save_digital_timing_preset(self, m: str):
@@ -776,8 +780,8 @@ class ControlPanel(QWidget):
                 "QDoubleSpinBox_ttl_stop_read_488": self.QDoubleSpinBox_ttl_stop_read_488.value(),
                 "QDoubleSpinBox_ttl_start_apd": self.QDoubleSpinBox_ttl_start_apd.value(),
                 "QDoubleSpinBox_ttl_stop_apd": self.QDoubleSpinBox_ttl_stop_apd.value(),
-                "QDoubleSpinBox_ttl_start_pmt": self.QDoubleSpinBox_ttl_start_pmt.value(),
-                "QDoubleSpinBox_ttl_stop_pmt": self.QDoubleSpinBox_ttl_stop_pmt.value(),
+                "QDoubleSpinBox_ttl_start_read_561": self.QDoubleSpinBox_ttl_start_read_561.value(),
+                "QDoubleSpinBox_ttl_stop_read_561": self.QDoubleSpinBox_ttl_stop_read_561.value(),
             }
             with open(self.config["Digital Timing Presets"], 'w') as f:
                 json.dump(self.digital_timing_presets, f, indent=4)
