@@ -411,6 +411,52 @@ class CommandExecutor(QObject):
         return_time = self.ctrl_panel.get_piezo_scan_time()
         self.trg.update_piezo_scan_parameters(axis_lengths, step_sizes, axis_origins, return_time)
 
+    def _pmt(self):
+        pmt = getattr(self.devs, "pmt", None)
+        if pmt is None:
+            self.logg.error("PMT1001 is not connected")
+        return pmt
+
+    def _show_pmt_status(self):
+        pmt = getattr(self.devs, "pmt", None)
+        if pmt is None:
+            self.ctrl_panel.display_pmt_status(None, False)
+            return
+        try:
+            self.ctrl_panel.display_pmt_status(pmt.get_gain_volts(), pmt.is_enabled())
+        except Exception as e:
+            self.logg.error(f"PMT Error: {e}")
+
+    @pyqtSlot(float, float, float)
+    def set_pmt_settings(self, gain: float, bandwidth: float, offset: float):
+        """Send gain (%), bandwidth (Hz) and output offset (V) to the PMT."""
+        pmt = self._pmt()
+        if pmt is not None:
+            try:
+                pmt.set_bandwidth(bandwidth)
+                pmt.set_offset(offset)
+                pmt.set_gain(gain)
+            except Exception as e:
+                self.logg.error(f"PMT Error: {e}")
+        self._show_pmt_status()
+
+    @pyqtSlot(bool, float, float, float)
+    def set_pmt_enable(self, on: bool, gain: float, bandwidth: float, offset: float):
+        """PMT on: send the panel settings, then switch the high voltage on. Off: switch it off."""
+        pmt = self._pmt()
+        if pmt is not None:
+            try:
+                if on:
+                    pmt.set_bandwidth(bandwidth)
+                    pmt.set_offset(offset)
+                    pmt.set_gain(gain)
+                    pmt.enable(True)
+                else:
+                    pmt.enable(False)
+            except Exception as e:
+                self.logg.error(f"PMT Error: {e}")
+        self._show_pmt_status()
+
     # ------------------------------------------------------------------
     # Lasers (all Cobolt: 405, 488 #0, 488 #1 06-MLD, 561 06-DPL): all on for
     # the whole session, switched off only when the program closes. Idle and in
