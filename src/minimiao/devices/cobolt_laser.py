@@ -17,10 +17,29 @@ class CoboltLaser:
         self.config = config or self.load_configs()
         laser_dict = {}
         self._types = {}
+        self._dpl_currents = {}  # DPL modulation currents (mA) from the config: name -> (high, low)
         for las, inf in self.config["Light Sources"]["Lasers"]["Cobolt"].items():
             laser_dict[las] = inf["Serial"]
             self._types[las] = str(inf.get("Type", "")).upper()  # optional: "MLD" / "DPL"
+            self._dpl_currents[las] = (self._mA(inf.get("Modulation High Current")),
+                                       self._mA(inf.get("Modulation Low Current")))
+        self._dpl_logged = set()
         self.lasers, self._h = self._initiate_lasers(laser_dict)
+
+    @staticmethod
+    def _mA(value):
+        return None if value is None or value == "" else float(value)
+
+    def _log_dpl_modulation(self, name, when):
+        """Modulation settings of a 06-DPL laser, as the laser reports them."""
+        laser = self.lasers[name]
+        try:
+            analog, digital = laser.get_modulation_state()
+            high, low = laser.get_modulation_current()
+            self.logg.info(f"{name} DPL modulation ({when}): digital {digital}, analog {analog}, "
+                           f"high current {high} mA, low current {low} mA")
+        except Exception as e:
+            self.logg.error(f"{name} DPL modulation settings not read: {e}")
 
     # 06-DPL model numbers (pycobolt's own classification)
     _DPL_MODEL = re.compile(r"-06-(5|9).*-(\d{3})(|-C)$")
@@ -44,6 +63,10 @@ class CoboltLaser:
             except Exception as e:
                 self.logg.error(f"Laser Error: {e}")
         _h = {key: True for key in lasers.keys()}
+        self.lasers = lasers
+        for name, las in lasers.items():
+            if isinstance(las, pycobolt.Cobolt06DPL):
+                self._log_dpl_modulation(name, "as found")
         return lasers, _h
 
     def close(self):
@@ -91,12 +114,26 @@ class CoboltLaser:
 
     def set_modulation_mode(self, laser, pw):
         """Digital modulation. 06-MLD: at modulation power ``pw`` (mW). 06-DPL:
-        its modulation level is a current (mA), not a power, so it keeps the
-        high current stored in the laser (``pw`` is not sent)."""
+        digital current modulation (up to 50 kHz, < 6 us edges) between the
+        config "Modulation High Current" / "Modulation Low Current" (mA; when
+        not given, those stored in the laser), analog modulation off; ``pw``
+        is not sent (a DPL modulation level is a current, not a power)."""
         for ind, ln in enumerate(laser):
             if self._h.get(ln, False):
-                if isinstance(self.lasers[ln], pycobolt.Cobolt06DPL):
-                    self.lasers[ln].modulation_mode()
+                las = self.lasers[ln]
+                if isinstance(las, pycobolt.Cobolt06DPL):
+                    # digital current modulation between the high and the low current;
+                    # a low current below the lasing threshold keeps the laser dark
+                    # while the TTL is low (light leaks if it is above threshold)
+                    high, low = self._dpl_currents.get(ln, (None, None))
+                    las.modulation_mode(high)  # None: keep the high current stored in the laser
+                    if low is not None:
+                        las.set_modulation_current_low(low)
+                    las.digital_modulation(enable=1)
+                    las.analog_modulation(enable=0)  # an enabled analog input can let light out
+                    if ln not in self._dpl_logged:
+                        self._dpl_logged.add(ln)
+                        self._log_dpl_modulation(ln, "set")
                 else:
-                    self.lasers[ln].modulation_mode(pw[ind])
-                self.lasers[ln].digital_modulation(enable=1)
+                    las.modulation_mode(pw[ind])
+                    las.digital_modulation(enable=1)
