@@ -396,7 +396,9 @@ def gclk4_prescaler(sysclk_hz: float, pwm_freqs: list[float]) -> Optional[int]:
 
 MAX_TIME_MS = 65535  # times are sent as uint16 ms (type code 16)
 MIN_TICKS = 2        # a PWM pulse must last >= 2 SYSCLK ticks (else ERR 11)
-MIN_GAP_TICKS = 1    # ... and end >= 1 tick before the next one starts (else "width >= period", ERR 3)
+MIN_GAP_TICKS = 2    # ... and leave >= 2 ticks low before the next one. The box has no PWM pins: it samples
+                     # each PWM timer once per tick (spec 3.3, 8.2, 9.2), so a gap of ~1 tick can be missed and two
+                     # pulses merge (a lost camera frame); 1 tick also gave ERR 3 "width >= period"
 TICK_SLACK = 0.05    # a width may be this fraction of a tick short of MIN_TICKS (rounds up to it either way)
 
 
@@ -586,18 +588,17 @@ def _do_request(o):
     if n == 1 and _whole(width):
         req["level"] = True                    # a single whole-ms pulse is always a level output
         return req
-    if ch not in PWM_CHANNELS:
-        req["why_not_pwm"] = f"{tag} has no PWM timer (only DO#1-5 do)"
-    elif n == 1:                               # single sub-ms / fractional pulse: one PWM period
+    pch = ch if ch in PWM_CHANNELS else PWM_CHANNELS[0]   # placeholder; the PWM channel is chosen later
+    if n == 1:                               # single sub-ms / fractional pulse: one PWM period
         period = next((p for p in SINGLE_PERIODS_MS if p > width), None)
         if period is None:
             req["why_not_pwm"] = f"{tag}: a single pulse longer than 1 s must be a whole number of ms"
         else:
-            req["pwm"] = DigitalPulse(ch, start_ms=start, stop_ms=start + period, freq_hz=1000 // period,
+            req["pwm"] = DigitalPulse(pch, start_ms=start, stop_ms=start + period, freq_hz=1000 // period,
                                       width_us=int(round(width * 1000)), output=ch)
     else:
         try:
-            req["pwm"] = PulseTrain(n, width, interval, start, ch, ch).channel_def()
+            req["pwm"] = PulseTrain(n, width, interval, start, pch, ch).channel_def()
         except ValueError as e:
             req["why_not_pwm"] = f"{tag}: {str(e).replace('Invalid pulse train: ', '')}"
     if req["pwm"] is None and not req["levels_ok"]:
@@ -623,7 +624,7 @@ def _width_hint(pwm_reqs, max_sysclk_hz, target_hz=None):
     """For the PWM train with the shortest pulses: a wider pulse (0.01 ms grid, as close below
     MIN_TICKS whole ticks as the rounding rule allows) with which ALL these trains fit one clock that
     is a multiple of 1 kHz (at most target_hz if given). Returns a hint string or None."""
-    if not pwm_reqs:
+    if not pwm_reqs or len(pwm_reqs) > len(PWM_CHANNELS):
         return None
     short = min(pwm_reqs, key=lambda r: r["pwm"].width_us)
     pwm = [r["pwm"] for r in pwm_reqs]
@@ -651,18 +652,98 @@ def _width_hint(pwm_reqs, max_sysclk_hz, target_hz=None):
     return None
 
 
+def _plan_digital(reqs, max_sysclk_hz):
+    """
+    Choose for every DO row PWM or level pulses so that everything fits the box: at most 5 PWM trains
+    (DIG1-5, any of them can drive any output), one DIG channel per level pulse, 8 DIG channels in all,
+    and one clock that suits all PWM trains. Tries every split and keeps the one with the lowest clock
+    (least load on the box), then the fewest channels. Returns ({"sysclk", "pwm", "levels"}, pwm_able)
+    or (None, pwm_able).
+    """
+    fixed = [r for r in reqs if r.get("level") or r["pwm"] is None]       # level pulses only
+    pwm_able = [r for r in reqs if not (r.get("level") or r["pwm"] is None)]
+    best = None
+    for mask in range(1 << len(pwm_able)):
+        pwm = [r for i, r in enumerate(pwm_able) if mask >> i & 1]
+        lev = [r for i, r in enumerate(pwm_able) if not mask >> i & 1]
+        if len(pwm) > len(PWM_CHANNELS) or any(not r["levels_ok"] for r in lev):
+            continue
+        n_ch = len(pwm) + sum(r["n"] for r in lev + fixed)
+        if n_ch > N_DIGITAL:
+            continue
+        f = _pwm_clock([r["pwm"] for r in pwm], max_sysclk_hz)
+        if f is None:
+            continue
+        key = (f, n_ch, len(lev))
+        if best is None or key < best[0]:
+            best = (key, {"sysclk": f, "pwm": pwm, "levels": lev + fixed})
+    return (best[1] if best else None), pwm_able
+
+
+def _assign_channels(plan):
+    """DIG channels for a plan: PWM trains on DIG1-5 (their own number if possible), level pulses on the
+    rest (a row's own channel first). Every channel is routed to its row's output."""
+    free = list(range(1, N_DIGITAL + 1))
+    used = {}
+    pwm = sorted(plan["pwm"], key=lambda r: r["ch"] not in PWM_CHANNELS)
+    for r in pwm:                                   # own channel first, then any free PWM channel
+        d = r["ch"] if r["ch"] in PWM_CHANNELS and r["ch"] in free else None
+        used[id(r)] = d
+        if d is not None:
+            free.remove(d)
+    for r in pwm:
+        if used[id(r)] is None:
+            used[id(r)] = next(d for d in free if d in PWM_CHANNELS)
+            free.remove(used[id(r)])
+    channels = []
+    for r in pwm:
+        c = r["pwm"]
+        channels.append(DigitalPulse(used[id(r)], start_ms=c.start_ms, stop_ms=c.stop_ms, freq_hz=c.freq_hz,
+                                     width_us=c.width_us, output=r["ch"]))
+        if used[id(r)] != r["ch"]:
+            r["summary"]["pwm_on_dig"] = used[id(r)]
+    levels = sorted(plan["levels"], key=lambda r: r["n"])
+    for r in levels:                                # a row's own channel first, if still free
+        own = r["ch"] in free
+        if own:
+            free.remove(r["ch"])
+        used[id(r)] = [r["ch"]] if own else []
+    for r in levels:
+        need = r["n"] - len(used[id(r)])
+        digs = used[id(r)] + [free.pop(0) for _ in range(need)]
+        channels += _levels(r, digs)
+        if r["n"] > 1 or digs != [r["ch"]]:
+            r["summary"]["as_level_pulses_on_dig"] = digs
+    return channels
+
+
+def _no_plan_reason(reqs, pwm_able, max_sysclk_hz):
+    p = [r["pwm"] for r in pwm_able]
+    lev_need = sum(r["n"] for r in reqs if not any(r is q for q in pwm_able))
+    return (f"These DO rows do not fit the TriggerBox in any combination of PWM trains and level pulses. "
+            f"Limits: at most {len(PWM_CHANNELS)} PWM trains sharing one clock (max {max_sysclk_hz} Hz; every pulse "
+            f">= {MIN_TICKS} ticks high and >= {MIN_GAP_TICKS} ticks low; one clock divider for all, so the slowest "
+            f"PWM train caps the clock at about 655 x its frequency); a train that is not PWM needs one of the "
+            f"{N_DIGITAL} DIG channels per pulse and whole-ms times. PWM candidates: "
+            + (", ".join(f"{r['tag']} {c.freq_hz} Hz {c.width_us / 1000:g} ms" for r, c in zip(pwm_able, p)) or "none")
+            + (f"; {lev_need} level pulse(s) needed by the other rows" if lev_need else "")
+            + ". Widen very short pulses (a camera only needs the rising edge), use fewer pulses, "
+              "or trains closer in frequency")
+
+
 def sequence_from_outputs(outputs, max_sysclk_hz=SAFE_SYSCLK_HZ, external_trigger=False):
     """
     One Sequence from per-output settings (the GUI's DO#1..8 and AO#1..4 rows).
 
     Digital entries (kind "digital" or no kind): keys
         channel (1..8; DOn -> OUTn), start_ms, width_ms, interval_ms, n_pulses (0 = off)
-    How a row is produced:
-      - single pulse, whole-ms width: level output (DIGTRIG), any DO
-      - single pulse, sub-ms / fractional width: one PWM period, DO#1-5
-      - train: PWM window (DO#1-5, interval = 1000/N ms); if PWM is impossible (DO#6-8, interval not a
-        whole number of Hz) or no clock fits all PWM trains together, a train with whole-ms onsets and
-        width is sent as N level pulses on its own DIG channel plus unused ones (lowest frequency first)
+    How a row is produced (any DIG channel can drive any output, so DOn is not tied to DIGn):
+      - single pulse, whole-ms width: one level pulse (DIGTRIG)
+      - single pulse, sub-ms / fractional width: one PWM period
+      - train: a PWM window (interval = 1000/N ms) on one of DIG1-5, or N level pulses (whole-ms onsets and
+        width), one DIG channel each
+      Every split of the rows into PWM and level pulses is tried (_plan_digital); the one with the lowest
+      clock, then the fewest channels, is used.
     Start times are whole ms; all times must be <= 65535 ms (16-bit).
 
     Analog entries (kind "analog"): keys
@@ -687,44 +768,13 @@ def sequence_from_outputs(outputs, max_sysclk_hz=SAFE_SYSCLK_HZ, external_trigge
     if not reqs and not analog:
         raise ValueError("No output enabled (set N > 0 for a DO or a duration > 0 for an AO)")
 
-    free = [d for d in range(1, N_DIGITAL + 1) if d not in {r["ch"] for r in reqs}]
-    levels = {id(r): True for r in reqs if r.get("level") or r["pwm"] is None}   # must be level pulses
-    pwm_reqs = [r for r in reqs if id(r) not in levels]
-    pwm_capable = list(pwm_reqs)
-    # PWM trains that do not fit one clock together: send the slowest convertible ones as level pulses
-    sysclk = _pwm_clock([r["pwm"] for r in pwm_reqs], max_sysclk_hz)
-    for r in sorted((r for r in pwm_reqs if r["levels_ok"]), key=lambda r: r["pwm"].freq_hz):
-        if sysclk is not None:
-            break
-        levels[id(r)] = True
-        pwm_reqs = [q for q in pwm_reqs if q is not r]
-        sysclk = _pwm_clock([q["pwm"] for q in pwm_reqs], max_sysclk_hz)
-    converted = [r for r in pwm_capable if id(r) in levels]
-    hint = _width_hint(pwm_capable, max_sysclk_hz) if (converted or sysclk is None) else None
-    if sysclk is None:
-        p = [q["pwm"] for q in pwm_reqs]
-        raise ValueError((f"Tip: {hint}. " if hint else "") + f"No TriggerBox clock fits the pulse trains {', '.join(q['tag'] for q in pwm_reqs)} "
-                         f"({[c.freq_hz for c in p]} Hz, widths {[c.width_us / 1000 for c in p]} ms): they share one "
-                         f"clock divider (max {SAFE_SYSCLK_HZ} Hz), every pulse must last >= {MIN_TICKS} clock ticks "
-                         f"and end >= {MIN_GAP_TICKS} tick before the next pulse. Widen very short pulses, shorten pulses that nearly fill "
-                         f"their interval, or use trains closer in frequency")
-    # level pulses: single whole-ms pulses use their own channel; trains use their own + free channels
-    channels = list(analog) + [r["pwm"] for r in pwm_reqs]
-    need = sum(r["n"] - 1 for r in reqs if id(r) in levels)
-    if need > len(free):
-        trains = [r for r in reqs if id(r) in levels and r["n"] > 1]
-        raise ValueError(
-            (f"Tip: {hint}. " if hint else "") + "Too many level pulses: " + ", ".join(f"{r['tag']} {r['n']} pulses" for r in trains)
-            + f" need {need + len(trains)} DIG channels (one per pulse), but only {len(free) + len(trains)} are "
-              f"available (8 minus the other DO rows in use). Use fewer pulses, a train interval that is a whole "
-              f"number of Hz close to the other trains' frequency (so it can stay PWM), or N = 0 on unused rows")
-    for r in reqs:
-        if id(r) not in levels:
-            continue
-        digs = [r["ch"]] + [free.pop(0) for _ in range(r["n"] - 1)]
-        channels += _levels(r, digs)
-        if r["n"] > 1:
-            r["summary"]["as_level_pulses_on_dig"] = digs
+    plan, pwm_able = _plan_digital(reqs, max_sysclk_hz)
+    converted = [r for r in pwm_able if plan is None or any(r is q for q in plan["levels"])]
+    hint = _width_hint(pwm_able, max_sysclk_hz) if converted else None
+    if plan is None:
+        raise ValueError((f"Tip: {hint}. " if hint else "") + _no_plan_reason(reqs, pwm_able, max_sysclk_hz))
+    sysclk = plan["sysclk"]
+    channels = list(analog) + _assign_channels(plan)
     t_max = max(c.stop_ms for c in channels)
     if t_max > MAX_TIME_MS:
         raise ValueError(f"The sequence lasts {t_max} ms; the TriggerBox takes times as 16-bit ms "
@@ -734,7 +784,7 @@ def sequence_from_outputs(outputs, max_sysclk_hz=SAFE_SYSCLK_HZ, external_trigge
     seq.validate()
     # a wider shortest pulse that would avoid level pulses or the 20 kHz clock (logged with the warnings)
     if hint is None and sysclk >= SAFE_SYSCLK_HZ:
-        hint = _width_hint(pwm_capable, max_sysclk_hz, target_hz=SAFE_SYSCLK_HZ - 1)
+        hint = _width_hint(pwm_able, max_sysclk_hz, target_hz=SAFE_SYSCLK_HZ - 1)
     seq.hint = hint
     return seq, summary
 
@@ -766,28 +816,36 @@ def _analog_channel(o):
 LOAD_WARN_CHANNELS = 4  # with this many active channels (or any analog output) a 20 kHz clock is risky
 
 
+SIMULTANEOUS_START_MAX_HZ = 13_000  # spec 10.1: ~13 kHz when channels start on the same tick
+
+
 def load_warning(seq: "Sequence") -> Optional[str]:
     """
-    A warning (or None) when the sequence runs the box at its safe-maximum clock (>= 20 kHz) while
-    analog outputs or many channels are active: the box can then fall behind and lose pulses
-    (observed: one camera edge missing). The clock is set by the shortest PWM pulse (>= 2 ticks).
+    A warning (or None) when the clock is above what the box keeps up with (spec 10.1): ~13 kHz when
+    several channels start on the same tick, ~20 kHz with digital channels only. A late tick skips a PWM
+    sample, so a short pulse can be lost (e.g. a camera frame). The clock is set by the shortest PWM pulse.
     """
-    if seq.sysclk_hz < SAFE_SYSCLK_HZ:
-        return None
+    f = seq.sysclk_hz
     active = [c for c in seq.channels if c.enabled]
     n_ana = sum(1 for c in active if c.kind == "ana")
-    if not n_ana and len(active) < LOAD_WARN_CHANNELS:
+    starts = {}
+    for c in active:
+        starts[c.start_ms] = starts.get(c.start_ms, 0) + 1
+    t_same, n_same = max(starts.items(), key=lambda kv: kv[1], default=(0, 0))
+    if f >= SAFE_SYSCLK_HZ and (n_ana or len(active) >= LOAD_WARN_CHANNELS):
+        why = f"its safe maximum, with {len(active)} channel(s) active" + (f", {n_ana} of them analog" if n_ana else "")
+    elif f > SIMULTANEOUS_START_MAX_HZ and n_same >= 2:
+        why = f"above ~{SIMULTANEOUS_START_MAX_HZ} Hz, with {n_same} channels starting together at {t_same} ms"
+    else:
         return None
     pwm = [c for c in active if isinstance(c, DigitalPulse)]
     short = min(pwm, key=lambda c: c.width_us) if pwm else None
     hint = ""
     if short is not None:
-        hint = (f" The clock is set by the {short.width_us / 1000:g} ms pulses on DO#{short.channel}; widen them "
-                f"(e.g. 0.5 ms -> {max(1000, int(2e6 // 500))} Hz clock) if the receiving device only needs the "
-                f"rising edge, as the camera does.")
-    return (f"TriggerBox runs at {seq.sysclk_hz} Hz (its safe maximum) with {len(active)} channel(s) active"
-            + (f", {n_ana} of them analog" if n_ana else "")
-            + ": pulses may be lost (e.g. one camera frame missing)." + hint)
+        hint = (f" The clock is set by the {short.width_us / 1000:g} ms pulses on DO#{short.out}; widen them "
+                f"(e.g. 0.5 ms -> 4000 Hz clock) if the receiving device only needs the rising edge, as the "
+                f"camera does.")
+    return f"TriggerBox runs at {f} Hz ({why}): pulses may be lost (e.g. one camera frame missing)." + hint
 
 
 def sequence_warnings(seq: "Sequence") -> list:
@@ -829,7 +887,8 @@ def describe_outputs(summary) -> str:
             parts.append(f"DO#{s['channel']}: {len(on)} x {s['width_ms']:g} ms"
                          + (f" every {on[1] - on[0]:g} ms" if len(on) > 1 else "") + f" from {on[0]:g} ms"
                          + (f" (level pulses on DIG{','.join(map(str, s['as_level_pulses_on_dig']))})"
-                            if s.get("as_level_pulses_on_dig") else ""))
+                            if s.get("as_level_pulses_on_dig") else "")
+                         + (f" (PWM on DIG{s['pwm_on_dig']})" if s.get("pwm_on_dig") else ""))
     return "; ".join(parts)
 
 
