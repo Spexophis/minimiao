@@ -6,7 +6,8 @@ first or the last pulse lost?
 Runs (camera on external rising-edge trigger, DO#1 -> camera trigger input):
     1. 10 pulses, 10 ms wide, 100 ms apart        (slow: no timing stress)
     2.  1 pulse,  10 ms wide
-    3. 3000 pulses, PULSE ms wide, 1 ms apart     (the acquisition case)
+    3. 3000 pulses, PULSE ms wide, 1 ms apart     (DO#1 alone)
+    4. full settings: run 3 plus DO#2 5 x 10 ms at 5 Hz, DO#3 10 x 10 ms at 50 Hz, AO#1 4 V, AO#2 1 V
 
 Close minimiao first (camera and serial port must be free), then from the repository folder:
     python scripts/test_camera_trigger_count.py
@@ -32,6 +33,17 @@ from minimiao.devices.kinetix_camera_proxy import KinetixCameraProxy  # noqa: E4
 def do1(start, width, interval, n):
     rows = [{"channel": 1, "start_ms": start, "width_ms": width, "interval_ms": interval, "n_pulses": n}]
     rows += [{"channel": c, "start_ms": 0, "width_ms": 10, "interval_ms": 100, "n_pulses": 0} for c in range(2, 9)]
+    return rows
+
+
+def full(pulse):
+    """The acquisition settings (screenshot): DO#1 camera 3000 x PULSE ms at 1 kHz, DO#2 5 x 10 ms at 5 Hz,
+    DO#3 10 x 10 ms at 50 Hz, AO#1 4 V 400-3805 ms, AO#2 1 V 1400-2400 ms."""
+    rows = do1(500, pulse, 1, 3000)
+    rows[1].update(start_ms=1400, width_ms=10, interval_ms=200, n_pulses=5)
+    rows[2].update(start_ms=1000, width_ms=10, interval_ms=20, n_pulses=10)
+    rows += [{"kind": "analog", "channel": 1, "start_ms": 400, "duration_ms": 3405, "v_start": 4, "v_stop": 4},
+             {"kind": "analog", "channel": 2, "start_ms": 1400, "duration_ms": 1000, "v_start": 1, "v_stop": 1}]
     return rows
 
 
@@ -84,7 +96,8 @@ def main():
         tb = tbx.TriggerBox(a.port)
         for name, rows, n in (("run1: 10 slow pulses", do1(500, 10, 100, 10), 10),
                               ("run2: 1 pulse", do1(500, 10, 100, 1), 1),
-                              ("run3: 3000 pulses at 1 kHz", do1(500, a.pulse, 1, 3000), 3000)):
+                              ("run3: 3000 pulses at 1 kHz", do1(500, a.pulse, 1, 3000), 3000),
+                              ("run4: full settings", full(a.pulse), 3000)):
             try:
                 results.append((name, run(cam, tb, folder, name, rows, n), n))
             except Exception as e:
@@ -105,7 +118,13 @@ def main():
     for name, got, n in results:
         print(f"   {name:32s} {got} / {n}")
     r = {name.split(":")[0]: got for name, got, _ in results}
-    if r.get("run1") == 10 and r.get("run3") == 3000:
+    if r.get("run3") == 3000 and r.get("run4") is not None and r.get("run4") < 3000:
+        print("   DO#1 alone: all frames; with the other outputs: frames lost -> the box is overloaded at its clock.\n"
+              "   Widen the camera pulse (e.g. --pulse 0.5 -> 4 kHz clock) and run again.")
+    elif r.get("run1") == 10 and r.get("run3") == 3000 and r.get("run4") == 3000:
+        print("   All pulses recorded, also with the full settings: with these camera settings nothing is lost.\n"
+              "   If the GUI acquisition still gets 2999, run this again with its exact ROI / exposure.")
+    elif r.get("run1") == 10 and r.get("run3") == 3000:
         print("   All pulses recorded.")
     elif r.get("run1") == 10:
         print("   Slow pulses all recorded; frames lost only at 1 kHz -> camera exposure + readout too close to 1 ms.")
@@ -120,7 +139,7 @@ if __name__ == "__main__":
     main()
 
 
-'''
+r'''
 INFO: [Camera] Kinetix camera opened: PMPCIECam00
 INFO: [Camera] Kinetix Serial Number: A24F723013
 INFO: [Camera] Readout port set to index 1
