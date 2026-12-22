@@ -87,7 +87,6 @@ class DMDControlMixin:
         return False
 
     # ---- panel: patterns ------------------------------------------------------------
-    @pyqtSlot(str, int)
     def _dmd_camera_mask_shape(self):
         """Size of camera frames in the DMD calibration's coordinates (its ROI / binning)."""
         roi = (self.dmd_calib_meta or {}).get("camera_roi") or list(self.ctrl_panel.get_scmos_roi())
@@ -115,6 +114,7 @@ class DMDControlMixin:
                          f"{self.dmd_shape[0]} x {self.dmd_shape[1]} or the calibrated camera frame size "
                          f"{cam_shape[0]} x {cam_shape[1]} (ROI / binning of the DMD calibration)")
 
+    @pyqtSlot(str, int)
     def dmd_load_pattern(self, path, slot):
         """Load a binary image file (tif / png / bmp / npy) into a slot and show it: DMD-sized images
         as they are, camera-sized masks mapped through the DMD calibration."""
