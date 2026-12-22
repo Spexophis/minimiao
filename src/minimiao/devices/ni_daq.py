@@ -195,12 +195,14 @@ class NIDAQ:
         row = self._ao_channels.index(self.piezo_index)
         old = self.piezo_v if self.piezo_v is not None else float(np.median(self._ao_seq[row]))
         seq = np.array(self._ao_seq, dtype=np.float64, copy=True)
-        seq[row] = np.clip(seq[row] + (new - old), 0.0, 10.0)
+        seq[row] += new - old  # kept unclipped, so a move to the range end and back is reversible
+        out = seq.copy()
+        out[row] = np.clip(out[row], 0.0, 10.0)
         task = self.tasks["analog_out"]
         try:
             task.out_stream.relative_to = WriteRelativeTo.FIRST_SAMPLE
             task.out_stream.offset = 0
-            task.write(np.ascontiguousarray(seq), auto_start=False)
+            task.write(np.ascontiguousarray(out), auto_start=False)
         except Exception as e:
             self.logg.error(f"Piezo not moved during the live scan ({e}); stop and restart the live view")
             return True
@@ -264,6 +266,8 @@ class NIDAQ:
                                                                             min_val=-10., max_val=10.)
                 self.tasks["analog_in"].timing.cfg_samp_clk_timing(rate=self.sample_rate, source="/Dev1/PFI2",
                                                                    sample_mode=self.mode, samps_per_chan=n_samples)
+                if self.mode == AcquisitionType.CONTINUOUS:
+                    self.tasks["analog_in"].in_stream.input_buf_size = self._input_buffer(n_samples)
                 if len(reader_channels) > 1:
                     self.analog_reader = AnalogMultiChannelReader(self.tasks["analog_in"].in_stream)
                 else:
@@ -334,6 +338,16 @@ class NIDAQ:
             except AssertionError as ae:
                 self.logg.error("Assertion Error: %s", ae)
 
+    live_buffer_s = 2.0  # shortest input buffer of a live scan
+
+    def _input_buffer(self, n_samples):
+        """Input buffer (samples per channel): one run, or in live mode 4 frames
+        and at least live_buffer_s, so a slow read does not lose data (short
+        frames: 4 of them last only a few tenths of a second)."""
+        if self.mode != AcquisitionType.CONTINUOUS:
+            return int(n_samples)
+        return int(max(4 * n_samples, self.live_buffer_s * self.sample_rate))
+
     def prepare_photon_counter(self, digital_pmt: bool):
         counters = [self.apd_counter] + ([self.pmt_counter] if digital_pmt else [])
         self.tasks["photon_counters"] = []
@@ -351,8 +365,7 @@ class NIDAQ:
             tsk.timing.cfg_samp_clk_timing(rate=self.sample_rate, source="/Dev1/PFI2",
                                            active_edge=Edge.RISING, sample_mode=self.mode,
                                            samps_per_chan=self.photon_counter_length)
-            # continuous (live) mode: room for 4 frames so a slow read never loses data
-            n_buf = self.photon_counter_length * (4 if self.mode == AcquisitionType.CONTINUOUS else 1)
+            n_buf = self._input_buffer(self.photon_counter_length)
             tsk.in_stream.input_buf_size = n_buf
             self.counter_readers.append(CounterReader(tsk.in_stream))
         self._active["photon_counters"] = True

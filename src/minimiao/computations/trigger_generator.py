@@ -40,6 +40,8 @@ class TriggerSequence:
     resolft_frame_lead = 0
     # PSF section scan (XZ / YZ): wait after each piezo move to the next plane
     section_piezo_settle_s = 0.02
+    # live PSF section: the piezo runs at the sweep speed this long before the first plane
+    section_live_run_in_s = 0.03
     # Geometry of the last generated scan, for reconstruction and display:
     # image shape (lines, pixels), samples after each line / before the first
     # line (pixel-cycle scans), and the display axes (values and labels).
@@ -425,15 +427,18 @@ class TriggerSequence:
             raise ValueError("Section scan z planes are outside the piezo range (0 .. 10 V)")
         g = self.galvo
         orig = (g.n_pixels, g.n_lines, g.pixel_sx, g.pixel_sy, g.pixel_vx, g.pixel_vy)
+        orig_t = (g.t_ramp_us, g.t_flyback_us, g.t_settle_us)
+        # galvo times for the scanned axis (it may be longer than the X field)
+        times = self.auto_galvo_times(ranges=[self.galvo_ranges[axis]] * 2, steps=[self.dot_steps[axis]] * 2)
         try:  # one point-scan line along the axis
             g.set_params(sample_rate_hz=None, start_s=(self.galvo_starts[axis], self.galvo_origins[1 - axis]),
                          pixel_s=(self.dot_steps[axis], self.dot_steps[1 - axis]), pixels_lines=(nx, 1),
-                         t_ramp_us=None, t_flyback_us=None, t_settle_us=None)
+                         t_ramp_us=times["ramp"], t_flyback_us=times["flyback"], t_settle_us=times["step"])
             fast, _, gate = g.build_scan(*self._point_scan_lag_samples())
         finally:
             n_pixels, n_lines, px, py, vx, vy = orig
             g.set_params(sample_rate_hz=None, start_s=(px, py), pixel_s=(vx, vy), pixels_lines=(n_pixels, n_lines),
-                         t_ramp_us=None, t_flyback_us=None, t_settle_us=None)
+                         t_ramp_us=orig_t[0], t_flyback_us=orig_t[1], t_settle_us=orig_t[2])
         L = fast.size
         on = np.flatnonzero(gate)
         mid = 0.5 * (on[0] + on[-1])  # middle of the read pixels within a line
@@ -443,12 +448,16 @@ class TriggerSequence:
         if nz > 1:  # keep the slope beyond the first / last line centre
             slope = (z_v[-1] - z_v[0]) / ((nz - 1) * L)
             z_ramp = z_v[0] + slope * (t - mid)
-        # frame lead-in: piezo from the end of the frame back to its start (smooth), galvo at the line start
-        z_end, z_start = float(z_ramp[-1]), float(z_ramp[0])
+        # frame lead-in (lasers off, galvo at the line start): piezo back smoothly, then
+        # a run-in at the sweep speed before the first plane, so the piezo already
+        # follows with a constant lag there (from rest it would lag less at first and
+        # stretch the first planes)
+        run_in = int(round(self.section_live_run_in_s * self.sample_rate)) if nz > 1 else 0
+        z_run = z_ramp[0] - (slope * np.arange(run_in, 0, -1) if run_in else np.zeros(0))
+        z_end, z_start = float(z_ramp[-1]), float(z_run[0]) if run_in else float(z_ramp[0])
         n_ret = max(int(self.piezo_return_samples), 2)
-        settle = int(round(self.section_piezo_settle_s * self.sample_rate))
         ramp = 0.5 * (1 - np.cos(np.pi * np.arange(1, n_ret + 1) / n_ret))
-        lead_z = np.r_[z_end + (z_start - z_end) * ramp, np.full(settle, z_start)]
+        lead_z = np.r_[z_end + (z_start - z_end) * ramp, z_run]
         lead = lead_z.size
         lat_seq = np.r_[np.full(lead, fast[0]), np.tile(fast, nz)]
         z_seq = np.clip(np.r_[lead_z, z_ramp], 0.0, 10.0)

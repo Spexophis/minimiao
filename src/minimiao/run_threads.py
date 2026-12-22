@@ -98,11 +98,9 @@ class PhotonCountList:
             counts = np.diff(np.insert(d, 0, self.data_lists[ind][-1])).astype(np.uint32)
             self.count_lists[ind].extend(counts.tolist())
             self.data_lists[ind].extend(d.tolist())
-            if self.count_starts[ind] < self.count_ends[ind]:
-                indices = np.arange(self.count_starts[ind], self.count_ends[ind])
-            else:
-                indices = np.concatenate(
-                    (np.arange(self.count_starts[ind], self.count_lens[ind]), np.arange(self.count_ends[ind])))
+            # trace positions, wrapping at the frame end; a read longer than a frame
+            # (short live frames, a stalled program) wraps more than once
+            indices = (self.count_starts[ind] + np.arange(num)) % self.count_lens[ind]
             self.ind_lists[ind].extend(indices.tolist())
             if self.callback is not None:
                 self.callback(counts, indices, ind)
@@ -209,10 +207,7 @@ class PMTList:
             self.read_start = self.read_end % self.read_len
             self.read_end = (self.read_end + num) % self.read_len
             self.data_list.extend(elements)
-            if self.read_start < self.read_end:
-                indices = np.arange(self.read_start, self.read_end)
-            else:
-                indices = np.concatenate((np.arange(self.read_start, self.read_len), np.arange(self.read_end)))
+            indices = (self.read_start + np.arange(num)) % self.read_len  # may wrap more than once
             self.ind_list.extend(indices.tolist())
             if self.callback is not None:
                 self.callback(d, indices, self.slot)

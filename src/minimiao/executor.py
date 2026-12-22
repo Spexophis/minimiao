@@ -390,8 +390,15 @@ class CommandExecutor(QObject):
                               f"(the GUI z is used by the next scan)")
             return
         try:
+            before = getattr(daq, "piezo_v", None)
             daq.set_piezo_position([pos_z / self.trg.piezo_conv_factor], [2])
             self.sig_piezo_z.emit(float(pos_z))           # commanded z on the display (any thread)
+            axes = self.trg.display_axes
+            if daq.busy() and axes[4] == "Z" and before is not None and QThread.currentThread() is self.thread():
+                # live PSF section: its z sweep moved along, so does the image's z axis
+                dz = (daq.piezo_v - before) * self.trg.piezo_conv_factor
+                self.trg.display_axes = (axes[0], np.asarray(axes[1]) + dz, *axes[2:])
+                self._show_scan_axes()
             if QThread.currentThread() is self.thread():  # read it back on the GUI thread only
                 QTimer.singleShot(100, self.update_piezo_display_z)
         except Exception as e:

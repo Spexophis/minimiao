@@ -142,6 +142,9 @@ class ImgRecon:
         ``ind_list``; the slot's image is rebuilt when ``live_rec`` is read."""
         with self.lock:
             if photon_counts.shape[0] == len(ind_list):
+                n = self.live_counts[ind].size
+                if len(ind_list) > n:  # more than a frame at once: keep the newest frame
+                    photon_counts, ind_list = photon_counts[-n:], ind_list[-n:]
                 self.live_counts[ind][ind_list] = photon_counts
                 self._dirty[ind] = True
             else:

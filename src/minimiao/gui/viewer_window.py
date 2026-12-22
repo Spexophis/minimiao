@@ -386,6 +386,7 @@ class LiveViewer(QWidget):
 
     def set_axis_labels(self, x_name="X Position", x_unit="V", y_name="Y Position", y_unit="V"):
         """Axis labels of both image plots (e.g. lateral position in V and Z in um)."""
+        self._axis_units = (x_unit, y_unit)
         for plot in (self.graph_plot_0, self.graph_plot_1):
             plot.setLabel('left', y_name, units=y_unit)
             plot.setLabel('bottom', x_name, units=x_unit)
@@ -409,8 +410,12 @@ class LiveViewer(QWidget):
             self.graph_img_item_1.setRect(pg.QtCore.QRectF(self.x_min, self.y_min,
                                                            self.x_max - self.x_min,
                                                            self.y_max - self.y_min))
-            self.graph_plot_0.setAspectLocked(True, ratio=pixel_height / pixel_width)
-            self.graph_plot_1.setAspectLocked(True, ratio=pixel_height / pixel_width)
+            # both axes in um: true proportions (a PSF section keeps its shape whatever
+            # the pixel and z step); otherwise square pixels
+            true_scale = getattr(self, "_axis_units", None) == ("um", "um") or pixel_height <= 0
+            ratio = 1.0 if true_scale else pixel_height / pixel_width
+            self.graph_plot_0.setAspectLocked(True, ratio=ratio)
+            self.graph_plot_1.setAspectLocked(True, ratio=ratio)
             self.graph_plot_0.setRange(xRange=[self.x_min, self.x_max],
                                        yRange=[self.y_min, self.y_max], padding=0)
             self.graph_plot_1.setRange(xRange=[self.x_min, self.x_max],
