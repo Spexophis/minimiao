@@ -100,6 +100,7 @@ class CommandExecutor(QObject, DMDControlMixin):
         self.ctrl_panel.Signal_slm_load.connect(self.load_slm_pattern)
         self.ctrl_panel.Signal_slm_base.connect(self.apply_slm_base)
         self.ctrl_panel.Signal_slm_display.connect(self.display_slm_slot)
+        self.ctrl_panel.Signal_slm_clear.connect(self.clear_slm_slots)
         # Lasers
         self.ctrl_panel.Signal_set_laser.connect(self.set_laser)
         # Trigger
@@ -594,6 +595,37 @@ class CommandExecutor(QObject, DMDControlMixin):
             if self.cgh.holograms and built != now:
                 self.logg.warning(f"Holograms in slots >= 1 were computed with {built}; the focal length is now "
                                   f"{now}. Recompute holograms (and recalibrate) so they match.")
+
+    @pyqtSlot()
+    def clear_slm_slots(self):
+        """Clear Slots: overwrite every slot >= 1 written this session with the slot-0 pattern
+        and display slot 0."""
+        if self._slm_busy():
+            return
+        if self.devs.slm is None:
+            self.logg.error("No SLM connected")
+            return
+        self._clear_hologram_slots()
+        if not self._stale_slots:
+            self.logg.info("No SLM slots >= 1 written in this session")
+            return
+
+        def task():
+            self._blank_stale_slots()
+            try:
+                self.devs.slm.display_pattern(self.CORRECTION_SLOT)
+            except Exception as e:
+                self.logg.error(f"Error displaying SLM slot 0: {e}")
+
+        def finish():
+            entry = self.slot_patterns.get(self.CORRECTION_SLOT)
+            if entry is not None:
+                self.hg_panel.set_pattern_image(entry[1])
+            self.ctrl_panel.QSpinBox_SLM_Slot.setValue(self.CORRECTION_SLOT)
+
+        self._after_task = finish
+        self.vw.get_dialog(r"Clearing SLM slots")
+        self.run_task(task=task)
 
     @pyqtSlot(int)
     def display_slm_slot(self, slot: int):

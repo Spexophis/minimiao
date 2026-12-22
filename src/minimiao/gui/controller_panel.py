@@ -17,6 +17,7 @@ class ControlPanel(QWidget):
     Signal_slm_load = pyqtSignal()
     Signal_slm_base = pyqtSignal(bool, bool)  # lens on, cross on -> rewrite slot 0
     Signal_slm_display = pyqtSignal(int)
+    Signal_slm_clear = pyqtSignal()
     Signal_set_laser = pyqtSignal(list, bool, float)
     Signal_trigger_reset = pyqtSignal()
     Signal_trigger_fire = pyqtSignal(list)
@@ -86,6 +87,7 @@ class ControlPanel(QWidget):
         self.QLineEdit_SLM_Pattern = cw.LineEditWidget(True)
         self.QSpinBox_SLM_Slot = cw.SpinBoxWidget(0, 1024, 1, 1)
         self.QPushButton_SLM_Display = cw.PushButtonWidget('Display Pattern')
+        self.QPushButton_SLM_Clear = cw.PushButtonWidget('Clear Slots')
         self.QSpinBox_SLM_OffsetX = cw.SpinBoxWidget(-512, 512, 1, -0)
         self.QSpinBox_SLM_OffsetY = cw.SpinBoxWidget(-512, 512, 1, -50)
         self.QDoubleSpinBox_SLM_Focal = cw.DoubleSpinBoxWidget(0, 2000, 1, 2, 420)
@@ -95,7 +97,7 @@ class ControlPanel(QWidget):
 
         slm_scroll_layout.addRow(cw.LabelWidget(str('Hamamatsu SLM')))
         slm_scroll_layout.addRow(cw.FrameWidget())
-        slm_scroll_layout.addRow(self.QPushButton_SLM_Correction)
+        slm_scroll_layout.addRow(self.QPushButton_SLM_Correction, self.QPushButton_SLM_Clear)
         slm_scroll_layout.addRow(self.QPushButton_SLM_Load, self.QPushButton_SLM_Display)
         slm_scroll_layout.addRow(cw.LabelWidget(str('Slot')), self.QSpinBox_SLM_Slot)
         slm_scroll_layout.addRow(self.QLineEdit_SLM_Pattern)
@@ -198,6 +200,7 @@ class ControlPanel(QWidget):
     def _set_signal_connections(self):
         self.QPushButton_SLM_Correction.clicked.connect(self.load_slm_correction)
         self.QPushButton_SLM_Load.clicked.connect(self.load_slm_pattern)
+        self.QPushButton_SLM_Clear.clicked.connect(self.Signal_slm_clear.emit)
         self.QPushButton_SLM_Lens.clicked.connect(self.emit_slm_base)
         self.QPushButton_SLM_Cross.clicked.connect(self.emit_slm_base)
         self.QDoubleSpinBox_SLM_Focal.editingFinished.connect(
