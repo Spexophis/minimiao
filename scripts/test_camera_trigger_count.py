@@ -126,6 +126,8 @@ def main():
               "   If the GUI acquisition still gets 2999, run this again with its exact ROI / exposure.")
     elif r.get("run1") == 10 and r.get("run3") == 3000:
         print("   All pulses recorded.")
+    elif None in r.values():
+        print("   A run failed (see FAILED above); no verdict.")
     elif r.get("run1") == 10:
         print("   Slow pulses all recorded; frames lost only at 1 kHz -> camera exposure + readout too close to 1 ms.")
     elif r.get("run1") == 9 and r.get("run2") == 0:
