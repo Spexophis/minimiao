@@ -7,6 +7,7 @@ import itertools
 from dataclasses import dataclass
 
 import numpy as np
+import scipy.fft as sfft
 from PIL import Image
 import tifffile as tf
 from pathlib import Path
@@ -145,52 +146,62 @@ class CGH:
         assert len(targets) == len(defocus_phases)
         M = len(targets)
         size = targets[0].shape
-        source = np.ones(size, dtype=complex)
 
         if plane_weights is None:
             plane_weights = [1.0] * M
 
-        sqrt_targets = [np.sqrt(t) for t in targets]
-        target_masks = [t != 0 for t in targets]
+        # single precision is ample: the result is quantized to 8 bit
+        masks = [np.nonzero(t) for t in targets]
+        t_vals = [np.asarray(t, np.float32)[mk] for t, mk in zip(targets, masks)]
+        sqrt_t = [np.sqrt(tv) for tv in t_vals]
+        defocus = [np.exp(1j * np.asarray(d, np.float32)).astype(np.complex64) if np.any(d) else None
+                   for d in defocus_phases]
 
         if initial_phase is not None:
             phase_slm = initial_phase
         else:
             np.random.seed(1)
             phase_slm = np.random.uniform(-np.pi, np.pi, size)
+        u = np.exp(1j * phase_slm).astype(np.complex64)  # unit-amplitude SLM field
 
-        if weighted_gs:
-            weights = [np.ones(size, dtype=float) for _ in range(M)]
-
+        weights = [np.ones(len(tv), np.float32) for tv in t_vals]
+        stats = [None] * M
+        u_merged = None
         for k in range(self.itn):
-            u_merged = np.zeros(size, dtype=complex)
-
+            u_merged = np.zeros(size, dtype=np.complex64)
+            last = k == self.itn - 1
             for m in range(M):
                 # forward: SLM phase + this plane's defocus, then propagate
-                u_m = source * np.exp(1j * (phase_slm + defocus_phases[m]))
-                v_m = np.fft.fftshift(np.fft.fft2(u_m))
+                u_m = u if defocus[m] is None else u * defocus[m]
+                v_m = sfft.fftshift(sfft.fft2(u_m, workers=-1))
 
-                amplitude = np.abs(v_m)
-                phase = np.angle(v_m)
-                signal = self.normalize(amplitude ** 2)
+                intensity = v_m.real ** 2 + v_m.imag ** 2
+                i_min, i_max = intensity.min(), intensity.max()
+                v_t = v_m[masks[m]]
+                signal_t = (intensity[masks[m]] - i_min) / (i_max - i_min)
+                if last:
+                    stats[m] = self.eval_performances((intensity - i_min) / (i_max - i_min), targets[m])
 
-                mask = target_masks[m]
+                amp_t = sqrt_t[m]
                 if weighted_gs:
-                    weights[m][mask] *= np.sqrt(targets[m][mask] / np.maximum(signal[mask], 1e-10))
-                    v_corrected = weights[m] * sqrt_targets[m] * np.exp(1j * phase)
-                else:
-                    v_corrected = sqrt_targets[m] * np.exp(1j * phase)
+                    weights[m] *= np.sqrt(t_vals[m] / np.maximum(signal_t, 1e-10))
+                    amp_t = weights[m] * amp_t
+                # target amplitude with the propagated phase (v / |v| = exp(i angle v)); zero elsewhere
+                v_corrected = np.zeros(size, dtype=np.complex64)
+                v_corrected[masks[m]] = amp_t * v_t / np.maximum(np.abs(v_t), 1e-30)
 
                 # back-propagate to SLM plane and undo this plane's defocus
-                u_back = np.fft.ifft2(np.fft.ifftshift(v_corrected))
-                u_back = u_back * np.exp(-1j * defocus_phases[m])
+                u_back = sfft.ifft2(sfft.ifftshift(v_corrected), workers=-1)
+                if defocus[m] is not None:
+                    u_back *= np.conj(defocus[m])
+                u_merged += np.float32(plane_weights[m]) * u_back
 
-                u_merged += plane_weights[m] * u_back
+            u = u_merged / np.maximum(np.abs(u_merged), 1e-30)  # = exp(i angle(u_merged))
 
-                self.logg.info((k, m, self.eval_performances(signal, targets[m])))
-
+        if u_merged is not None:
             phase_slm = np.angle(u_merged)
-
+            for m, st in enumerate(stats):
+                self.logg.info(f"GS plane {m}: efficiency {st[0]:.3f}, uniformity {st[1]:.3f}, std {st[2]:.3f}")
         return phase_slm
 
     CGH_MODES = ("Sequential", "Simultaneous", "Hybrid", "FullSet")
