@@ -3,6 +3,7 @@
 # Licensed under the MIT License.
 
 
+import itertools
 from dataclasses import dataclass
 
 import numpy as np
@@ -192,7 +193,7 @@ class CGH:
 
         return phase_slm
 
-    CGH_MODES = ("Sequential", "Simultaneous", "Hybrid")
+    CGH_MODES = ("Sequential", "Simultaneous", "Hybrid", "FullSet")
 
     def compute_holograms(self, mode="Simultaneous", trg=True):
         """
@@ -201,6 +202,8 @@ class CGH:
         Sequential   : one single-spot hologram per picked spot
         Simultaneous : one hologram containing all picked spots
         Hybrid       : the all-spot hologram first, then one hologram per spot
+        FullSet      : every combination of the N spots: all N, then each N-1, ..., then each single
+                       spot (2^N - 1 holograms)
 
         Returns (and stores in self.holograms) a list of dicts
         {"label": str, "spots": [spot indices], "pattern": uint8 SLM array};
@@ -212,6 +215,19 @@ class CGH:
         if not self.spots_xy:
             raise ValueError("No spots picked")
         holograms = []
+        if mode == "FullSet":
+            n = len(self.spots_xy)
+            for k in range(n, 0, -1):
+                for combo in itertools.combinations(range(n), k):
+                    if k == 1:
+                        pattern = self.compute_single_spot(self.spots_xy[combo[0]], trg=trg)
+                        if pattern is None:
+                            self.logg.warning(f"Spot {combo[0]} is outside the hologram field; skipped")
+                            continue
+                    else:
+                        pattern = self.compute_cgh_multiplane([self.spots_xy[i] for i in combo], trg=trg)
+                    holograms.append({"label": "spots " + ",".join(map(str, combo)),
+                                      "spots": list(combo), "pattern": pattern})
         if mode in ("Simultaneous", "Hybrid"):
             pattern = self.compute_cgh_multiplane(self.spots_xy, trg=trg)
             holograms.append({"label": "all", "spots": list(range(len(self.spots_xy))), "pattern": pattern})

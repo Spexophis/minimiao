@@ -78,6 +78,7 @@ class CommandExecutor(QObject, DMDControlMixin):
         self.task_worker = None
         self._after_task = None
         self.slot_patterns = {}  # SLM memory slot -> (label, uint8 pattern) written this session
+        self._stale_slots = set()  # hologram slots written earlier, to blank on the next write
         self.calib_holo_pts = None  # hologram-plane points currently in slots 1..K
         self.calib_meta = {}  # metadata of the active affine calibration
         self.calib_file = None  # file the active calibration came from
@@ -682,6 +683,24 @@ class CommandExecutor(QObject, DMDControlMixin):
         callback, self._after_task = self._after_task, None
         if callback is not None:
             callback()
+        self._update_slot_info()
+
+    def _update_slot_info(self):
+        """Acq panel: which SLM slots hold how many spots."""
+        hs, start = self.cgh.holograms, self.FIRST_HOLOGRAM_SLOT
+        if not hs:
+            used = sorted(k for k in self.slot_patterns if k >= start)
+            self.acq_panel.set_slot_info(f"Slots {used[0]}..{used[-1]}: other patterns" if used
+                                         else "Slots: no holograms computed")
+            return
+        lines, i = [], 0
+        while i < len(hs):
+            j, n = i, len(hs[i]["spots"])
+            while j + 1 < len(hs) and len(hs[j + 1]["spots"]) == n:
+                j += 1
+            lines.append(f"Slots {start + i}..{start + j}: {n} spot{'s' if n > 1 else ''}")
+            i = j + 1
+        self.acq_panel.set_slot_info("\n".join(lines))
 
     @pyqtSlot(bool, int, int)
     def acquisition(self, sw: bool, n_stacks: int, n_frames: int):
@@ -914,6 +933,7 @@ class CommandExecutor(QObject, DMDControlMixin):
             self.slot_patterns[slot] = (h["label"], h["pattern"])
             coords = ", ".join(f"({self.cgh.spots_xy[i][0]:.0f}, {self.cgh.spots_xy[i][1]:.0f})" for i in h["spots"])
             self.logg.info(f"SLM slot {slot}: {h['label']} at cam px {coords}")
+        self._blank_stale_slots()
 
     def _show_first_hologram(self):
         entry = self.slot_patterns.get(self.FIRST_HOLOGRAM_SLOT)
@@ -922,9 +942,11 @@ class CommandExecutor(QObject, DMDControlMixin):
             self.ctrl_panel.QSpinBox_SLM_Slot.setValue(self.FIRST_HOLOGRAM_SLOT)
 
     def _clear_hologram_slots(self):
-        """Forget hologram slots >= 1 so stale patterns are not mistaken for the current set."""
+        """Forget hologram slots >= 1 so stale patterns are not mistaken for the current set;
+        _blank_stale_slots then overwrites the ones the new set does not reuse."""
         for slot in [k for k in self.slot_patterns if k >= self.FIRST_HOLOGRAM_SLOT]:
             del self.slot_patterns[slot]
+            self._stale_slots.add(slot)
         self.cgh.holograms = []
         self.calib_holo_pts = None
 
@@ -1057,6 +1079,7 @@ class CommandExecutor(QObject, DMDControlMixin):
             self.devs.slm.write_array(pattern, slot)
             self.slot_patterns[slot] = (f"{tag} {k} ({x1:.1f}, {y1:.1f})", pattern)
         self.calib_holo_pts = np.asarray(holo_pts, float)
+        self._blank_stale_slots()
 
     def _project_and_detect(self, holo_pts, wait_s, n_avg, exposure_s, tag, min_frac=0.75):
         """Worker thread: write, measure, detect. Retries once with 2x averaging if too few spots are found."""
@@ -1274,6 +1297,7 @@ class CommandExecutor(QObject, DMDControlMixin):
                 for slot, h in enumerate(holograms, start=self.FIRST_HOLOGRAM_SLOT):
                     self.devs.slm.write_array(h["pattern"], slot)
                     self.slot_patterns[slot] = (h["label"], h["pattern"])
+                self._blank_stale_slots()
                 slots = [self.CORRECTION_SLOT] + list(range(self.FIRST_HOLOGRAM_SLOT,
                                                            self.FIRST_HOLOGRAM_SLOT + len(holograms)))
                 frames = self._measure_slots(0, wait_s, n_avg, exposure_s, slots=slots)
@@ -1382,6 +1406,24 @@ class CommandExecutor(QObject, DMDControlMixin):
         """Forget hologram slot labels >= 1 without discarding self.cgh.holograms (just computed)."""
         for slot in [k for k in self.slot_patterns if k >= self.FIRST_HOLOGRAM_SLOT]:
             del self.slot_patterns[slot]
+            self._stale_slots.add(slot)
+
+    def _blank_stale_slots(self):
+        """Worker thread: overwrite old hologram slots not reused by the new set with the slot-0
+        pattern, so a slot loop cannot show a previous hologram."""
+        stale = sorted(k for k in self._stale_slots if k not in self.slot_patterns)
+        self._stale_slots.clear()
+        if not stale or self.devs.slm is None:
+            return
+        entry = self.slot_patterns.get(self.CORRECTION_SLOT)
+        blank = entry[1] if entry is not None else np.zeros((self.devs.slm.ny, self.devs.slm.nx), np.uint8)
+        for k in stale:
+            try:
+                self.devs.slm.write_array(blank, k)
+            except Exception as e:
+                self.logg.error(f"Error clearing SLM slot {k}: {e}")
+                return
+        self.logg.info(f"Cleared old SLM slots {stale[0]}..{stale[-1]} (slot-0 pattern)")
 
     @pyqtSlot(int, int)
     def measure_calibration(self, settle_ms: int, n_avg: int):

@@ -45,6 +45,10 @@ class AcqPanel(QWidget):
         hl.addWidget(area)
         return group
 
+    def set_slot_info(self, text):
+        if hasattr(self, "QLabel_slot_info"):
+            self.QLabel_slot_info.setText(text)
+
     def _create_group(self, name, acq):
         group = cw.GroupWidget()
         area, g = cw.create_scroll_area("G")
@@ -65,6 +69,10 @@ class AcqPanel(QWidget):
         setattr(self, f"QPushButton_{name}", run)
         g.addWidget(run, 1 + (len(boxes) + 1) // 2, 3)
         run.clicked.connect(lambda: self.Signal_run_acquisition.emit(name, [b.value() for b in boxes]))
+        if name == "sequential":
+            self.QLabel_slot_info = cw.LabelWidget("Slots: no holograms computed")
+            self.QLabel_slot_info.setWordWrap(True)
+            g.addWidget(self.QLabel_slot_info, 2 + (len(boxes) + 1) // 2, 0, 1, 4)
         hl = QHBoxLayout(group)
         hl.addWidget(area)
         return group
