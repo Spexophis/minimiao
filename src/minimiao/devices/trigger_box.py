@@ -260,13 +260,9 @@ class Sequence:
                     if not 0 <= v <= MAX_MV:
                         err.append(f"{tag}: voltage must be 0-{MAX_MV} mV")
 
-        # GCLK4 prescaler feasibility (spec 9.6): one integer divider 1..1024
-        # must give 100..0xFFFFFF counts for SYSCLK and 100..65535 for every PWM.
-        pwm = [c for c in self.channels if isinstance(c, DigitalPulse) and c.enabled
-               and 1 <= c.freq_hz <= MAX_PULSE_FREQ_HZ]
-        if 1 <= f <= MAX_SYSCLK_HZ and gclk4_prescaler(f, [c.freq_hz for c in pwm]) is None:
-            warn.append("No common GCLK4 prescaler fits SYSCLK and all PWM frequencies; "
-                        "ARM will likely return ERR 3. Spread of PWM frequencies too wide.")
+        # no shared-prescaler check: spec 9.6 says all PWM timers share one GCLK4 divider, but the box's
+        # firmware makes PWM in software ("(SW)" in the ARM reply) with GCLK4 prescaler 1; tested: a 5 Hz
+        # and a 1 kHz train on a 20 kHz clock arm and run (scripts/test_triggerbox_prescaler.py)
 
         if len(self.com2) > MAX_COM2_MSGS:
             err.append(f"COM2TX: max {MAX_COM2_MSGS} messages")
@@ -384,7 +380,8 @@ def traces(seq: "Sequence"):
 
 
 def gclk4_prescaler(sysclk_hz: float, pwm_freqs: list[float]) -> Optional[int]:
-    """Lowest integer GCLK4 divider (1..1024) satisfying spec 9.6, or None."""
+    """Lowest integer GCLK4 divider (1..1024) satisfying spec 9.6, or None. Not used for the clock choice:
+    the firmware makes PWM in software and arms any PWM frequency with prescaler 1."""
     lo = F_CPU_HZ / (0xFFFFFF * sysclk_hz)
     hi = F_CPU_HZ / (100 * sysclk_hz)
     for fp in pwm_freqs:
@@ -408,8 +405,6 @@ def _clock_fits(f, pulse_freqs, widths, gaps) -> bool:
     tick or up, not down. A width is accepted only if it works either way: at least MIN_TICKS minus a
     small slack (so it rounds to MIN_TICKS), and still MIN_GAP_TICKS short of the period when rounded up."""
     tick_us = 1e6 / f
-    if gclk4_prescaler(f, pulse_freqs) is None:
-        return False
     for k, w in enumerate(widths):
         x = w / tick_us
         if x < MIN_TICKS - TICK_SLACK:
@@ -424,8 +419,7 @@ def choose_sysclk(pulse_freqs: list[int], min_width_us: float = 0.0,
                   lowest: bool = True, min_hz: int = 1000, gaps_us: Optional[list] = None) -> Optional[int]:
     """
     SYSCLK for a set of PWM trains, or None if none fits. Requirements: a multiple of
-    LCM(pulse_freqs) (every period a whole number of ticks), one GCLK4 prescaler common to SYSCLK and
-    every PWM frequency (spec 9.6), every pulse >= MIN_TICKS ticks and every gap >= MIN_GAP_TICKS ticks.
+    LCM(pulse_freqs) (every period a whole number of ticks), every pulse >= MIN_TICKS ticks and every gap >= MIN_GAP_TICKS ticks.
     Preference: (1) a multiple of 1 kHz with whole-tick pulse widths (whole-ms times and widths land
     exactly on ticks), (2) a multiple of 1 kHz, (3) whole-tick widths, (4) any that fits. In tiers
     with whole-tick widths the LOWEST clock is used (least work for the box; at its 20 kHz maximum it
@@ -541,7 +535,7 @@ def pulse_train_sequence(n_pulses=5, width_ms=10.0, interval_ms=100.0, start_ms=
     """
     Sequence with one pulse train (default: 5 x 10 ms pulses, 100 ms apart, on DIG1 -> OUT1),
     plus any `extra` channel definitions (e.g. a camera clock). SYSCLK is chosen so all PWM
-    frequencies share one GCLK4 prescaler and pulse widths are whole ticks.
+    periods and pulse widths are whole ticks.
     Returns (Sequence, PulseTrain).
     """
     train = PulseTrain(n_pulses, width_ms, interval_ms, int(start_ms), channel, output)
@@ -552,7 +546,7 @@ def pulse_train_sequence(n_pulses=5, width_ms=10.0, interval_ms=100.0, start_ms=
     sysclk = choose_sysclk(freqs, max_hz=max_sysclk_hz, widths_us=widths, gaps_us=gaps)
     if sysclk is None:
         raise ValueError(f"No TriggerBox system clock fits PWM frequencies {freqs} Hz with widths {widths} us "
-                         f"(frequency spread too wide for the shared prescaler, or pulses too short)")
+                         f"(pulses too short, or too close to their period)")
     seq = Sequence(sysclk_hz=sysclk, external_trigger=external_trigger)
     seq.add(*channels)
     seq.validate()
@@ -722,13 +716,12 @@ def _no_plan_reason(reqs, pwm_able, max_sysclk_hz):
     lev_need = sum(r["n"] for r in reqs if not any(r is q for q in pwm_able))
     return (f"These DO rows do not fit the TriggerBox in any combination of PWM trains and level pulses. "
             f"Limits: at most {len(PWM_CHANNELS)} PWM trains sharing one clock (max {max_sysclk_hz} Hz; every pulse "
-            f">= {MIN_TICKS} ticks high and >= {MIN_GAP_TICKS} ticks low; one clock divider for all, so the slowest "
-            f"PWM train caps the clock at about 655 x its frequency); a train that is not PWM needs one of the "
+            f">= {MIN_TICKS} ticks high and >= {MIN_GAP_TICKS} ticks low; every period a whole number of ticks); a train that is not PWM needs one of the "
             f"{N_DIGITAL} DIG channels per pulse and whole-ms times. PWM candidates: "
             + (", ".join(f"{r['tag']} {c.freq_hz} Hz {c.width_us / 1000:g} ms" for r, c in zip(pwm_able, p)) or "none")
             + (f"; {lev_need} level pulse(s) needed by the other rows" if lev_need else "")
-            + ". Widen very short pulses (a camera only needs the rising edge), use fewer pulses, "
-              "or trains closer in frequency")
+            + ". Widen very short pulses (a camera only needs the rising edge), use intervals that are a whole "
+              "number of Hz, or fewer level pulses")
 
 
 def sequence_from_outputs(outputs, max_sysclk_hz=SAFE_SYSCLK_HZ, external_trigger=False):
