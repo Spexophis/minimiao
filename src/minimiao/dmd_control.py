@@ -120,10 +120,10 @@ class DMDControlMixin:
         as they are, camera-sized masks mapped through the DMD calibration."""
         if self._dmd() is None or self._dmd_task_busy():
             return
-        if not path or not os.path.isfile(path):
-            path = self.vw.get_file_name()
-            if path is None:
-                return
+        # if not path or not os.path.isfile(path):
+        path = self.vw.get_file_name()
+        if path is None:
+            return
         try:
             pat, how = self.dmd_image_to_pattern(dmdp.read_binary_image(path))
             self.dmd_patterns[slot] = (os.path.basename(path), pat)
