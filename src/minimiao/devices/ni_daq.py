@@ -157,21 +157,6 @@ class NIDAQ:
             except AssertionError as ae:
                 self.logg.error("Assertion Error: %s", ae)
 
-    def set_laser_power(self, pw):
-        try:
-            with nidaqmx.Task() as task:
-                task.ao_channels.add_ao_voltage_chan(self.analog_output_channels[3], min_val=0., max_val=5.)
-                task.write(pw)
-                task.wait_until_done(WAIT_INFINITELY)
-                task.stop()
-        except nidaqmx.DaqWarning as e:
-            self.logg.warning("DaqWarning caught as exception: %s", e)
-            try:
-                assert e.error_code == DAQmxWarnings.STOPPED_BEFORE_DONE, "Unexpected error code: {}".format(
-                    e.error_code)
-            except AssertionError as ae:
-                self.logg.error("Assertion Error: %s", ae)
-
     def piezo_movable(self) -> bool:
         """True if the piezo can be moved now: no scan running, or a live scan
         that carries the piezo in its analog output (see _piezo_live)."""
