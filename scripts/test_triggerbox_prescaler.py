@@ -67,3 +67,83 @@ def main():
 
 if __name__ == "__main__":
     main()
+
+
+'''
+['SYSCLK:16:1000', 'TRIG:8:0', 'DIG1:16:0;455;10;10000;1', 'DIG1EN:8:1'] [0, 100, 200, 300, 400]
+INFO: >> RESET
+   OK: System reset - all channels cleared, defaults restored
+INFO: >> SYSCLK:16:1000
+   OK: System clock set to 1000 Hz
+INFO: >> TRIG:8:0
+   OK: Trigger mode = SOFTWARE (RUN)
+INFO: >> DIG1:16:0;455;10;10000;1
+   OK: DIG1 pulse: start=0 ms stop=455 ms freq=10 Hz width=10000 us out=1
+INFO: >> DIG1EN:8:1
+   OK: DIG1 enabled
+INFO: >> ARM
+   OK: ARMED - GCLK4 prescaler=1 (48000000 Hz)
+   System Clock: 1000 Hz (TCC0, DIV1)
+   DIG1: 0.0-455.0 ms, 10.00 Hz, 10.000 ms pulse, out=1 (SW)
+INFO: >> RUN
+   OK: RUNNING - sequence started, system clock 1000 Hz
+INFO: >> STATUS
+   STATUS:RUNNING,TICK:57
+INFO: >> STATUS
+   STATUS:RUNNING,TICK:222
+INFO: >> STATUS
+   STATUS:RUNNING,TICK:381
+INFO: >> STATUS
+   STATUS:ARMED,TICK:455
+INFO:    done: STATUS ARMED, TICK 455
+INFO: >> RESET
+   OK: System reset - all channels cleared, defaults restored
+INFO: >> SYSCLK:16:10000
+   OK: System clock set to 10000 Hz
+INFO: >> TRIG:8:0
+   OK: Trigger mode = SOFTWARE (RUN)
+INFO: >> DIG1:16:10;95;100;200;1
+   OK: DIG1 pulse: start=10 ms stop=95 ms freq=100 Hz width=200 us out=1
+INFO: >> DIG1EN:8:1
+   OK: DIG1 enabled
+INFO: >> DIGTRIG3:16:0;101;3
+   OK: DIG3 trigger: start=0 ms stop=101 ms out=3
+INFO: >> DIG3EN:8:1
+   OK: DIG3 enabled
+INFO: >> ANA1:16:0;500;2500
+   OK: ANA1 fixed: start=0 ms stop=0 ms voltage=2500 mV
+INFO: >> ANA1EN:8:1
+   OK: ANA1 enabled
+INFO: >> ANARAMP2:16:0;1000;0;5000
+   OK: ANA2 ramp: start=0 ms stop=0 ms 0->5000 mV
+INFO: >> ANA2EN:8:1
+   OK: ANA2 enabled
+INFO: >> ARM
+   OK: ARMED - GCLK4 prescaler=1 (48000000 Hz)
+   System Clock: 10000 Hz (TCC0, DIV1)
+   DIG1: 10.0-95.0 ms, 100.00 Hz, 0.200 ms pulse, out=1 (SW)
+   DIG3 TRIG: 0.0-101.0 ms, out=3
+   ANA1: 0.0-500.0 ms, 2.500 V
+   ANA2 RAMP: 0.0-1000.0 ms, 0.000-5.000 V
+INFO: >> RUN
+   OK: RUNNING - sequence started, system clock 10000 Hz
+INFO: >> STATUS
+   STATUS:RUNNING,TICK:595
+INFO: >> STATUS
+   STATUS:RUNNING,TICK:2224
+INFO: >> STATUS
+   STATUS:RUNNING,TICK:3826
+INFO: >> STATUS
+   STATUS:RUNNING,TICK:5425
+INFO: >> STATUS
+   STATUS:RUNNING,TICK:7035
+INFO: >> STATUS
+   STATUS:RUNNING,TICK:8622
+INFO: >> STATUS
+   STATUS:ARMED,TICK:10000
+INFO:    done: STATUS ARMED, TICK 10000
+INFO: >> STOP
+   OK: STOPPED at 10000 (1000 ms)
+
+Process finished with exit code 0
+'''
