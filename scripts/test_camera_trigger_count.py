@@ -118,3 +118,184 @@ def main():
 
 if __name__ == "__main__":
     main()
+
+
+'''
+INFO: [Camera] Kinetix camera opened: PMPCIECam00
+INFO: [Camera] Kinetix Serial Number: A24F723013
+INFO: [Camera] Readout port set to index 1
+INFO: [Camera] Speed index 0 (Standard)
+INFO: [Camera] Gain index 1 (Sensitivity)
+INFO: [Camera] ROI: s1=1472p1=1472bin=1x1 → 256x256 px
+INFO: [Camera] Exposure mode: External Rising-Edge Trigger
+INFO: [Camera] Expose-out mode: First Row
+INFO: [Camera] Exposure time: 0.5 ms (1 us resolution)
+INFO: [Camera] Readout time: 1.000 ms
+INFO: [Camera] Pixel time: 5 ns
+Camera: exposure 0.5 ms, readout 1 ms, ROI 256 x 256, trigger external
+
+== run1: 10 slow pulses: DO#1: 10 x 10 ms every 100 ms from 500 ms  (clock 1000 Hz)
+   box: SYSCLK:16:1000
+   box: TRIG:8:0
+   box: DIG1:16:500;1455;10;10000;1
+   box: DIG1EN:8:1
+INFO: >> RESET
+   OK: System reset - all channels cleared, defaults restored
+INFO: >> SYSCLK:16:1000
+   OK: System clock set to 1000 Hz
+INFO: >> TRIG:8:0
+   OK: Trigger mode = SOFTWARE (RUN)
+INFO: >> DIG1:16:500;1455;10;10000;1
+   OK: DIG1 pulse: start=500 ms stop=1455 ms freq=10 Hz width=10000 us out=1
+INFO: >> DIG1EN:8:1
+   OK: DIG1 enabled
+INFO: >> ARM
+   OK: ARMED - GCLK4 prescaler=1 (48000000 Hz)
+   System Clock: 1000 Hz (TCC0, DIV1)
+   DIG1: 500.0-1455.0 ms, 10.00 Hz, 10.000 ms pulse, out=1 (SW)
+INFO: [Camera] Recording to C:\Users\Janos\AppData\Local\Temp\trigger_count_a14h82v5\run1.tif (continuous, buffer 1024 frames; up to 163.9 GB of frames can wait in RAM for the disk)
+INFO: >> RUN
+   OK: RUNNING - sequence started, system clock 1000 Hz
+INFO: >> STATUS
+   STATUS:RUNNING,TICK:59
+INFO: >> STATUS
+   STATUS:RUNNING,TICK:226
+INFO: >> STATUS
+   STATUS:RUNNING,TICK:384
+INFO: >> STATUS
+   STATUS:RUNNING,TICK:545
+INFO: >> STATUS
+   STATUS:RUNNING,TICK:703
+INFO: >> STATUS
+   STATUS:RUNNING,TICK:864
+INFO: >> STATUS
+   STATUS:RUNNING,TICK:1023
+INFO: >> STATUS
+   STATUS:RUNNING,TICK:1184
+INFO: >> STATUS
+   STATUS:RUNNING,TICK:1343
+INFO: >> STATUS
+   STATUS:ARMED,TICK:1455
+INFO:    done: STATUS ARMED, TICK 1455
+INFO: [Camera] Recording stopped: 10 frames, 0 dropped
+   frames: 10 of 10 expected | dropped by reader: 0 | camera frame numbers 1..10
+
+== run2: 1 pulse: DO#1: 1 x 10 ms from 500 ms  (clock 1000 Hz)
+   box: SYSCLK:16:1000
+   box: TRIG:8:0
+   box: DIGTRIG1:16:500;510;1
+   box: DIG1EN:8:1
+INFO: >> RESET
+   OK: System reset - all channels cleared, defaults restored
+INFO: >> SYSCLK:16:1000
+   OK: System clock set to 1000 Hz
+INFO: >> TRIG:8:0
+   OK: Trigger mode = SOFTWARE (RUN)
+INFO: >> DIGTRIG1:16:500;510;1
+   OK: DIG1 trigger: start=500 ms stop=510 ms out=1
+INFO: >> DIG1EN:8:1
+   OK: DIG1 enabled
+INFO: >> ARM
+   OK: ARMED - GCLK4 prescaler=1 (48000000 Hz)
+   System Clock: 1000 Hz (TCC0, DIV1)
+   DIG1 TRIG: 500.0-510.0 ms, out=1
+INFO: [Camera] Recording to C:\Users\Janos\AppData\Local\Temp\trigger_count_a14h82v5\run2.tif (continuous, buffer 1024 frames; up to 163.9 GB of frames can wait in RAM for the disk)
+INFO: >> RUN
+   OK: RUNNING - sequence started, system clock 1000 Hz
+INFO: >> STATUS
+   STATUS:RUNNING,TICK:56
+INFO: >> STATUS
+   STATUS:RUNNING,TICK:222
+INFO: >> STATUS
+   STATUS:RUNNING,TICK:382
+INFO: >> STATUS
+   STATUS:ARMED,TICK:510
+INFO:    done: STATUS ARMED, TICK 510
+INFO: [Camera] Recording stopped: 1 frames, 0 dropped
+   frames: 1 of 1 expected | dropped by reader: 0 | camera frame numbers 11..11
+
+== run3: 3000 pulses at 1 kHz: DO#1: 3000 x 0.1 ms every 1 ms from 500 ms  (clock 20000 Hz)
+   box: SYSCLK:16:20000
+   box: TRIG:8:0
+   box: DIG1:16:500;3500;1000;100;1
+   box: DIG1EN:8:1
+INFO: >> RESET
+   OK: System reset - all channels cleared, defaults restored
+INFO: >> SYSCLK:16:20000
+   OK: System clock set to 20000 Hz
+INFO: >> TRIG:8:0
+   OK: Trigger mode = SOFTWARE (RUN)
+INFO: >> DIG1:16:500;3500;1000;100;1
+   OK: DIG1 pulse: start=500 ms stop=3500 ms freq=1000 Hz width=100 us out=1
+INFO: >> DIG1EN:8:1
+   OK: DIG1 enabled
+INFO: >> ARM
+   OK: ARMED - GCLK4 prescaler=1 (48000000 Hz)
+   System Clock: 20000 Hz (TCC0, DIV1)
+   DIG1: 500.0-3500.0 ms, 1000.00 Hz, 0.100 ms pulse, out=1 (SW)
+INFO: [Camera] Recording to C:\Users\Janos\AppData\Local\Temp\trigger_count_a14h82v5\run3.tif (continuous, buffer 1024 frames; up to 163.8 GB of frames can wait in RAM for the disk)
+INFO: >> RUN
+   OK: RUNNING - sequence started, system clock 20000 Hz
+INFO: >> STATUS
+   STATUS:RUNNING,TICK:1077
+INFO: >> STATUS
+   STATUS:RUNNING,TICK:4378
+INFO: >> STATUS
+   STATUS:RUNNING,TICK:7598
+INFO: >> STATUS
+   STATUS:RUNNING,TICK:10764
+INFO: >> STATUS
+   STATUS:RUNNING,TICK:13953
+INFO: >> STATUS
+   STATUS:RUNNING,TICK:17153
+INFO: >> STATUS
+   STATUS:RUNNING,TICK:20367
+INFO: >> STATUS
+   STATUS:RUNNING,TICK:23568
+INFO: >> STATUS
+   STATUS:RUNNING,TICK:26757
+INFO: >> STATUS
+   STATUS:RUNNING,TICK:29922
+INFO: >> STATUS
+   STATUS:RUNNING,TICK:33129
+INFO: >> STATUS
+   STATUS:RUNNING,TICK:36315
+INFO: >> STATUS
+   STATUS:RUNNING,TICK:39517
+INFO: >> STATUS
+   STATUS:RUNNING,TICK:42720
+INFO: >> STATUS
+   STATUS:RUNNING,TICK:45906
+INFO: >> STATUS
+   STATUS:RUNNING,TICK:49113
+INFO: >> STATUS
+   STATUS:RUNNING,TICK:52320
+INFO: >> STATUS
+   STATUS:RUNNING,TICK:55496
+INFO: >> STATUS
+   STATUS:RUNNING,TICK:58708
+INFO: >> STATUS
+   STATUS:RUNNING,TICK:61869
+INFO: >> STATUS
+   STATUS:RUNNING,TICK:65121
+INFO: >> STATUS
+   STATUS:RUNNING,TICK:68307
+INFO: >> STATUS
+   STATUS:ARMED,TICK:70000
+INFO:    done: STATUS ARMED, TICK 70000
+INFO: [Camera] Recording stopped: 3000 frames, 0 dropped
+   frames: 3000 of 3000 expected | dropped by reader: 0 | camera frame numbers 12..3011
+INFO: >> STOP
+   OK: STOPPED at 70000 (3500 ms)
+INFO: [Camera] Kinetix camera closed
+
+SUMMARY
+   run1: 10 slow pulses             10 / 10
+   run2: 1 pulse                    1 / 1
+   run3: 3000 pulses at 1 kHz       3000 / 3000
+   All pulses recorded.
+
+Copy everything above and send it back.
+
+Process finished with exit code 0
+'''
