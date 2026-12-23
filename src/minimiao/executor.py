@@ -444,10 +444,8 @@ class CommandExecutor(QObject):
         cams = self.running_cameras()
         for ch, cam in cams.items():
             self._safely(cam.stop_data_acquisition if acquisition else cam.stop_live)
-        counts = {ch: cam._frames_read for ch, cam in cams.items()}
-        if acquisition and len(set(counts.values())) > 1:
-            self.logg.warning(f"The cameras received different numbers of frames: {counts}. Triggers were missed, "
-                              f"so the green and red stacks do not match frame by frame; try a longer Transfer time")
+        if acquisition:  # the cameras are triggered separately, so the numbers may differ
+            self.logg.info(f"Frames received: { {ch: cam._frames_read for ch, cam in cams.items()} }")
 
     def _safely(self, *steps):
         """Run every step even if one fails: an error in the DAQ or a camera must not leave the lasers on."""
