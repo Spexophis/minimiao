@@ -2366,6 +2366,8 @@ class HamamatsuCamera:
             self.logg.error("Failed to Set TRIGGER GLOBAL EXPOSURE: {}".format(Dcamapi.lasterr()))
 
     def close(self):
+        if self.acq_thread is not None:
+            self.stop_live()
         re = self.dcam.dev_close()
         if re is not False:
             self.logg.info("DCAM device closed")
@@ -2481,14 +2483,18 @@ class HamamatsuCamera:
             self.logg.warning('Dropped {} frames: ring buffer wrapped between polls'.format(
                 number_of_images - self.buffer_size))
             number_of_images = self.buffer_size
-        last_id = total - 1
         first_id = total - number_of_images
-        dat = []
+        dat, ids = [], []
         for i in range(number_of_images):
             index = (newest_index - (number_of_images - 1 - i)) % self.buffer_size
-            dat.append(self.dcam.buf_getframedata(index))
+            frame = self.dcam.buf_getframedata(index)
+            if frame is False:
+                self.logg.error(f'Failed to read frame {first_id + i}: {self.dcam.lasterr()}')
+                continue
+            dat.append(frame)
+            ids.append(first_id + i)
         self._frames_read = total
-        self.data.add_element(dat, [first_id, last_id])
+        self.data.add_element(dat, frame_ids=ids)
 
     def get_last_image(self):
         if self.data is not None:
@@ -2503,7 +2509,7 @@ class HamamatsuCamera:
         self.data = run_threads.CameraDataList(max_length=n, save_to_disk=True, save_dir=fd, file_prefix=fn)
         self.acq_thread = run_threads.CameraAcquisitionThread(self)
         self._frames_read = 0
-        self.buffer_size = n * 2  # get_images() indexes the ring with this; must match buf_alloc
+        self.buffer_size = max(n * 2, 16)  # get_images() indexes the ring with this; must match buf_alloc
         re = self.dcam.buf_alloc(self.buffer_size)
         if re is False:
             self.logg.error('Error: Failed to buf_alloc with error {}'.format(self.dcam.lasterr().name))

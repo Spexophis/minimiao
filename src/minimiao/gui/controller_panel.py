@@ -412,7 +412,7 @@ class ControlPanel(QWidget):
                                                                          "2D_NLSIM_Timelapse"])
         self.QPushButton_resolft_calibration = cw.PushButtonWidget("RESOLFT Calibration")
         self.QPushButton_rsfps_unmixing = cw.PushButtonWidget("rsFPs Unmixing")
-        self.QSpinBox_acquisition_number = cw.SpinBoxWidget(0, 999, 1, 1)
+        self.QSpinBox_acquisition_number = cw.SpinBoxWidget(1, 999, 1, 1)
         self.QSpinBox_acquisition_interval = cw.DoubleSpinBoxWidget(0, 2000, 1, 2, 1)
         self.QPushButton_acquire = cw.PushButtonWidget('Acquire', checkable=True)
         self.QPushButton_save_acquisition_timing_presets = cw.PushButtonWidget("Save Acq TTLs")
@@ -545,13 +545,21 @@ class ControlPanel(QWidget):
         return self.QDoubleSpinBox_cmos_t_exposure.value()
 
     def get_imaging_cameras(self):
-        """Channels of the cameras to run: ["green"], ["red"] or ["green", "red"]."""
-        return list(CAMERA_SELECTIONS[self.QComboBox_imaging_camera_selection.currentText()])
+        """Channels of the cameras to run: ["green"], ["red"], ["green", "red"]; [] if none is loaded."""
+        return list(CAMERA_SELECTIONS.get(self.QComboBox_imaging_camera_selection.currentText(), []))
 
-    def _lock_camera_selection(self):
-        """The camera selection cannot change while live or acquisition is running."""
-        running = self.QPushButton_video.isChecked() or self.QPushButton_acquire.isChecked()
-        self.QComboBox_imaging_camera_selection.setEnabled(not running)
+    def set_available_cameras(self, channels):
+        """Offer only selections whose cameras are all loaded."""
+        self.QComboBox_imaging_camera_selection.clear()
+        self.QComboBox_imaging_camera_selection.addItems(
+            [name for name, chs in CAMERA_SELECTIONS.items() if set(chs) <= set(channels)])
+
+    def _lock_camera_controls(self):
+        """Live and acquisition exclude each other, and the camera selection cannot change while one is running."""
+        video, acquire = self.QPushButton_video.isChecked(), self.QPushButton_acquire.isChecked()
+        self.QComboBox_imaging_camera_selection.setEnabled(not (video or acquire))
+        self.QPushButton_video.setEnabled(not acquire)
+        self.QPushButton_acquire.setEnabled(not video)
 
     @pyqtSlot()
     def read_deck(self):
@@ -751,7 +759,7 @@ class ControlPanel(QWidget):
 
     @pyqtSlot()
     def run_video(self):
-        self._lock_camera_selection()
+        self._lock_camera_controls()
         vm = self.QComboBox_live_modes.currentText()
         if self.QPushButton_video.isChecked():
             self.Signal_video.emit(True, vm)
@@ -801,7 +809,7 @@ class ControlPanel(QWidget):
 
     @pyqtSlot()
     def run_acquisition(self):
-        self._lock_camera_selection()
+        self._lock_camera_controls()
         if self.QPushButton_acquire.isChecked():
             acq_mode = self.QComboBox_acquisition_modes.currentText()
             acq_num = self.QSpinBox_acquisition_number.value()

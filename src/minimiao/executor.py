@@ -29,10 +29,8 @@ try:
 except ImportError as e:
     from minimiao.utilities import bead_analyzer as ba
 
-try:
-    from . import devices
-except ImportError as e:
-    from minimiao import devices
+
+LIVE_BUFFER_SIZE = 128  # frames
 
 
 class CommandExecutor(QObject):
@@ -53,6 +51,8 @@ class CommandExecutor(QObject):
         self.logg = logg or logger.setup_logging()
         self._set_signal_executions()
         self._initial_setup()
+        self.ctrl_panel.set_available_cameras(list(self.devs.cameras))
+        self.viewer.show_single_camera(list(self.devs.cameras))
         self.active_cams = {}  # channel -> camera of the current run, see select_cameras()
         self.img_channel = None
         self.lasers = []
@@ -363,6 +363,8 @@ class CommandExecutor(QObject):
 
     def select_cameras(self, channels):
         """Set the cameras the next run uses; the first channel is the one single-camera tasks work with."""
+        if not channels:
+            raise RuntimeError("No imaging camera is loaded")
         missing = [ch for ch in channels if ch not in self.devs.cameras]
         if missing:
             raise RuntimeError(f"Camera not available: {', '.join(missing)}")
@@ -416,8 +418,7 @@ class CommandExecutor(QObject):
 
     def prepare_camera(self):
         for cam in self.active_cams.values():
-            if isinstance(cam, devices.hamamatsu_scmos.HamamatsuCamera):
-                cam.prepare_live()  # an acquisition leaves its own (small) ring buffer size behind
+            cam.buffer_size = LIVE_BUFFER_SIZE  # an acquisition leaves its own (small) size behind
             cam.set_roi()
             cam.set_exposure_time()
         self.viewer.switch_camera({ch: (cam.pixels_y, cam.pixels_x) for ch, cam in self.active_cams.items()})
@@ -439,19 +440,22 @@ class CommandExecutor(QObject):
         """Every camera that was started, also one that is not in the current selection any more."""
         return {ch: cam for ch, cam in self.devs.cameras.items() if cam.acq_thread is not None}
 
-    def stop_cameras_live(self):
-        for ch, cam in self.running_cameras().items():
-            try:
-                cam.stop_live()
-            except Exception as e:
-                self.logg.error(f"Error stopping {ch} camera: {e}")
+    def stop_cameras(self, acquisition=False):
+        cams = self.running_cameras()
+        for ch, cam in cams.items():
+            self._safely(cam.stop_data_acquisition if acquisition else cam.stop_live)
+        counts = {ch: cam._frames_read for ch, cam in cams.items()}
+        if acquisition and len(set(counts.values())) > 1:
+            self.logg.warning(f"The cameras received different numbers of frames: {counts}. Triggers were missed, "
+                              f"so the green and red stacks do not match frame by frame; try a longer Transfer time")
 
-    def stop_cameras_acquisition(self):
-        for ch, cam in self.running_cameras().items():
+    def _safely(self, *steps):
+        """Run every step even if one fails: an error in the DAQ or a camera must not leave the lasers on."""
+        for step in steps:
             try:
-                cam.stop_data_acquisition()
+                step()
             except Exception as e:
-                self.logg.error(f"Error stopping {ch} camera: {e}")
+                self.logg.error(f"Error in {getattr(step, '__qualname__', step)}: {e}")
 
     def prepare_video(self, vd_mod):
         self.select_cameras(self.ctrl_panel.get_imaging_cameras())
@@ -518,16 +522,13 @@ class CommandExecutor(QObject):
             return
 
     def stop_video(self):
-        try:
-            self.devs.daq.stop_triggers()
-            time.sleep(0.04)
-            self.stop_cameras_live()
-            self.logg.info(r"Live Video Stopped")
-            self.devs.slm.deactivate()
-            self.lasers_off()
-            self.reset_piezo_positions()
-        except Exception as e:
-            self.logg.error(f"Error stopping imaging video: {e}")
+        self._safely(lambda: self.devs.daq.stop_triggers(),
+                     self.lasers_off,
+                     lambda: time.sleep(0.04),
+                     self.stop_cameras,
+                     lambda: self.devs.slm.deactivate(),
+                     self.reset_piezo_positions)
+        self.logg.info(r"Live Video Stopped")
 
     @pyqtSlot(bool)
     def fft(self, on: bool):
@@ -762,11 +763,12 @@ class CommandExecutor(QObject):
         slm_total, slm_end, slm_on = self.devs.slm.select_order(self.devs.slm.ord_dict[self.slm_seq])
         self.trg.update_slm_parameters(total_time=slm_total, on_time=slm_on, end_time=slm_end)
         self.set_camera_roi()
-        self.set_camera_timing(slm_on + 5e-6)
+        interval_t, transfer_t = self.ctrl_panel.get_camera_times()
+        self.set_camera_timing(slm_on + 5e-6, interval_time=interval_t, transfer_time=transfer_t)
         if aqm == "2D_WideField":
             dtr, chs, atr, ach = self.trg.generate_digital_triggers(self.lasers, 0)
             self.devs.daq.write_triggers(digital_sequences_dev1=np.tile(dtr, aqn), digital_channels_dev1=chs,
-                                         analog_sequences_dev1=np.tile(atr, aqn), analog_channels_dev1=ach,
+                                         analog_sequences_dev1=None if atr is None else np.tile(atr, aqn), analog_channels_dev1=ach,
                                          finite=False, trg=False)
             pos = aqn
         elif aqm == "3D_WideField":
@@ -782,7 +784,7 @@ class CommandExecutor(QObject):
             rt = self.ctrl_panel.get_acquisition_interval()
             self.devs.daq.set_trigger_counter(delay=rt)
             self.devs.daq.write_triggers(digital_sequences_dev1=np.tile(dtr, aqn), digital_channels_dev1=chs,
-                                         analog_sequences_dev1=np.tile(atr, aqn), analog_channels_dev1=ach,
+                                         analog_sequences_dev1=None if atr is None else np.tile(atr, aqn), analog_channels_dev1=ach,
                                          finite=False, trg=True)
             pos = aqn
         elif aqm == "3D_WideField_Timelapse":
@@ -813,15 +815,12 @@ class CommandExecutor(QObject):
             return
 
     def stop_acquisition(self):
-        try:
-            self.devs.daq.stop_triggers()
-            time.sleep(0.04)
-            self.stop_cameras_acquisition()
-            self.lasers_off()
-            self.devs.slm.deactivate()
-            self.reset_piezo_positions()
-        except Exception as e:
-            self.logg.error(f"Error stop acquisition: {e}")
+        self._safely(lambda: self.devs.daq.stop_triggers(),
+                     self.lasers_off,
+                     lambda: time.sleep(0.04),
+                     lambda: self.stop_cameras(acquisition=True),
+                     lambda: self.devs.slm.deactivate(),
+                     self.reset_piezo_positions)
 
     def prepare_sim_acquisition(self, aqm):
         self.select_cameras(self.ctrl_panel.get_imaging_cameras())
@@ -833,7 +832,8 @@ class CommandExecutor(QObject):
         self.trg.update_slm_parameters(total_time=slm_total, on_time=slm_on, end_time=slm_end)
         ang, phs, rot = self.ctrl_panel.get_sim_parameters()
         self.set_camera_roi()
-        self.set_camera_timing(slm_on + 5e-6)
+        interval_t, transfer_t = self.ctrl_panel.get_camera_times()
+        self.set_camera_timing(slm_on + 5e-6, interval_time=interval_t, transfer_time=transfer_t)
         if aqm == "2D_SIM":
             dtr, chs, atr, ach = self.trg.generate_sim_triggers(ang, phs, rot)
             self.devs.daq.write_triggers(digital_sequences_dev1=dtr, digital_channels_dev1=chs,
@@ -914,16 +914,13 @@ class CommandExecutor(QObject):
             t.join(timeout=30.0)
             if t.is_alive():
                 self.logg.error("Sim acquisition loop did not exit")
-        try:
-            time.sleep(0.1)
-            self.devs.daq.stop_triggers()
-            time.sleep(0.04)
-            self.stop_cameras_acquisition()
-            self.lasers_off()
-            self.devs.slm.deactivate()
-            self.reset_piezo_positions()
-        except Exception as e:
-            self.logg.error(f"Error stop acquisition: {e}")
+        time.sleep(0.1)
+        self._safely(lambda: self.devs.daq.stop_triggers(),
+                     self.lasers_off,
+                     lambda: time.sleep(0.04),
+                     lambda: self.stop_cameras(acquisition=True),
+                     lambda: self.devs.slm.deactivate(),
+                     self.reset_piezo_positions)
 
     @pyqtSlot(str)
     def save_data(self, fd: str):
@@ -949,6 +946,21 @@ class CommandExecutor(QObject):
                                      analog_sequences_dev1=atr, analog_channels_dev1=ach,
                                      finite=single, trg=False)
 
+    def _start_task(self, name, task):
+        """Run a single-camera task in the worker thread, behind the "please wait" dialog."""
+        if self.running_cameras():
+            self.logg.error(f"{name} needs the camera: stop live or acquisition first")
+            return
+        self.vw.get_dialog(txt=name)
+        try:
+            self.prepare_task()
+        except Exception as e:
+            self.logg.error(f"Error Starting {name}: {e}")
+            self._safely(lambda: self.devs.daq.stop_triggers(), self.lasers_off)
+            self.vw.dialog.close()
+            return
+        self.run_task(task=task)
+
     def trigger_and_capture(self, timeout=None):
         """
         Fire one trigger sequence (prepare_task() writes a finite one-frame sequence) and return the frame the
@@ -972,15 +984,12 @@ class CommandExecutor(QObject):
         return frame
 
     def finish_task(self):
-        try:
-            self.devs.daq.stop_triggers()
-            time.sleep(0.04)
-            self.devs.img_cam.stop_live()
-            self.devs.slm.deactivate()
-            self.lasers_off()
-            self.logg.info("Focus Finding Finish")
-        except Exception as e:
-            self.logg.error(f"Error Stopping Focus Finding: {e}")
+        self._safely(lambda: self.devs.daq.stop_triggers(),
+                     self.lasers_off,
+                     lambda: time.sleep(0.04),
+                     self.stop_cameras,
+                     lambda: self.devs.slm.deactivate())
+        self.logg.info("Task Finish")
 
     def focus_finding(self):
         try:
@@ -1033,15 +1042,7 @@ class CommandExecutor(QObject):
 
     @pyqtSlot()
     def run_focus_finding(self):
-        self.vw.get_dialog(txt="Focus Finding")
-        try:
-            self.prepare_task()
-        except Exception as e:
-            self.logg.error(f"Error Starting Focus Finding: {e}")
-            self.devs.daq.stop_triggers()
-            self.lasers_off()
-            return
-        self.run_task(task=self.focus_finding)
+        self._start_task("Focus Finding", self.focus_finding)
 
     def calibration_iteration(self, las, pws, n_frames=5):
         cam = self.devs.img_cam
@@ -1106,15 +1107,7 @@ class CommandExecutor(QObject):
 
     @pyqtSlot()
     def run_resolft_calibration(self):
-        self.vw.get_dialog(txt="RESOLFT Calibration")
-        try:
-            self.prepare_task()
-        except Exception as e:
-            self.logg.error(f"Error Starting Resolft Calibration: {e}")
-            self.devs.daq.stop_triggers()
-            self.lasers_off()
-            return
-        self.run_task(task=self.resolft_calibration)
+        self._start_task("RESOLFT Calibration", self.resolft_calibration)
 
     def rsfps_unmixing_iteration(self, pw_405, n_frames=5):
         cam = self.devs.img_cam
@@ -1186,15 +1179,7 @@ class CommandExecutor(QObject):
 
     @pyqtSlot()
     def run_rsfps_unmixing(self):
-        self.vw.get_dialog(txt="rsFPs Unmixing")
-        try:
-            self.prepare_task()
-        except Exception as e:
-            self.logg.error(f"Error Starting rsFPs Unmixing: {e}")
-            self.devs.daq.stop_triggers()
-            self.lasers_off()
-            return
-        self.run_task(task=self.rsfps_unmixing)
+        self._start_task("rsFPs Unmixing", self.rsfps_unmixing)
 
     @pyqtSlot(int)
     def set_dm_current(self, i: int):
@@ -1353,15 +1338,7 @@ class CommandExecutor(QObject):
 
     @pyqtSlot()
     def run_sensorless_iteration(self):
-        self.vw.get_dialog(txt="Sensorless Iteration")
-        try:
-            self.prepare_task()
-        except Exception as e:
-            self.logg.error(f"Error Starting Sensorless Iteration: {e}")
-            self.devs.daq.stop_triggers()
-            self.lasers_off()
-            return
-        self.run_task(task=self.sensorless_iterations)
+        self._start_task("Sensorless Iteration", self.sensorless_iterations)
 
     def acquire_z_stack(self, zps, settle=0.3, dwell=0.06):
         """Widefield z-stack with the piezo (software port), always scanned in the same direction. One retry per
@@ -1527,12 +1504,4 @@ class CommandExecutor(QObject):
 
     @pyqtSlot()
     def run_system_flat(self):
-        self.vw.get_dialog(txt="DM System Flat")
-        try:
-            self.prepare_task()
-        except Exception as e:
-            self.logg.error(f"Error Starting DM System Flat: {e}")
-            self.devs.daq.stop_triggers()
-            self.lasers_off()
-            return
-        self.run_task(task=self.system_flat_iterations)
+        self._start_task("DM System Flat", self.system_flat_iterations)

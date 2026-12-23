@@ -24,6 +24,7 @@ except ImportError as e:
 class FramePool(QObject):
     def __init__(self, shape=(2048, 2048), dtype=np.uint16, n_buffers=4):
         super().__init__()
+        self.shape = tuple(shape)
         self._buffers = [np.empty(shape, dtype=dtype) for _ in range(n_buffers)]
         self._free = list(range(n_buffers))
         self._in_use = set()
@@ -205,9 +206,13 @@ class LiveViewer(QWidget):
         for ch in self.image_viewer.CHANNELS:
             if ch not in shapes:
                 self.image_viewer.clear(ch)  # no old image next to the live one
-        if len(shapes) == 1:  # show the camera that runs; with two the display choice stays as it is
-            mode = next(iter(shapes))
-            self.QComboBox_display_mode.setCurrentText(next(k for k, v in DISPLAY_MODES.items() if v == mode))
+        self.show_single_camera(list(shapes))
+
+    def show_single_camera(self, channels):
+        """With one camera, display that one; with two the display choice stays as it is."""
+        if len(channels) == 1:
+            self.QComboBox_display_mode.setCurrentText(
+                next(name for name, mode in DISPLAY_MODES.items() if mode == channels[0]))
 
     @pyqtSlot(str)
     def switch_display(self, name: str):
@@ -241,6 +246,9 @@ class LiveViewer(QWidget):
             frame = frame[..., 0]
         if frame.dtype != np.uint16:
             frame = frame.astype(np.uint16, copy=False)
+
+        if frame.shape != pool.shape:
+            return  # an unexpected frame size must not stop the camera thread, which also saves the data
 
         idx = pool.acquire()
         if idx is None:

@@ -34,7 +34,12 @@ class CameraAcquisitionThread(threading.Thread):
                 if not self._running:
                     break
 
-                self.cam.get_images()
+                try:
+                    self.cam.get_images()
+                except Exception:
+                    self.cam.logg.error(f"{type(self.cam).__name__} acquisition thread stopped:\n"
+                                        f"{traceback.format_exc()}")
+                    break
 
     def stop(self, timeout=5.0):
         with self.condition:
@@ -264,7 +269,7 @@ class FFTWorker(QThread):
 
     def stop(self):
         self._running = False
-        self.wait(2)
+        self.wait(5000)  # ms; dropping a QThread that is still running aborts the program
 
     def push_frame(self, frame_u16: np.ndarray):
         if frame_u16 is None or frame_u16.ndim != 2:
