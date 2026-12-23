@@ -18,14 +18,21 @@ class DeviceManager:
         self.config = config
         self.logg = logg or logger.setup_logging()
         self.data_folder = path
+        # imaging cameras by emission channel; a camera that fails to load is left out
+        self.cameras = {}
         try:
-            # self.img_cam = andor_emccd.EMCCDCamera(logg=self.logg)
-            # self.img_cam = hamamatsu_scmos.HamamatsuCamera(logg=self.logg)
-            self.img_cam = revealer_scmos.RevealerCamera(logg=self.logg, path=self.data_folder)
+            self.cameras["green"] = revealer_scmos.RevealerCamera(logg=self.logg, path=self.data_folder)
         except Exception as e:
-            from . import mock_cam
-            self.img_cam = mock_cam.MockCamera()
-            self.logg.error(f"{e}")
+            self.logg.error(f"Revealer sCMOS (green) not loaded: {e}")
+        try:
+            cam = hamamatsu_scmos.HamamatsuCamera(logg=self.logg)
+            if cam.dcam is None:  # HamamatsuCamera logs a failed open instead of raising
+                raise RuntimeError("no DCAM camera opened")
+            self.cameras["red"] = cam
+        except Exception as e:
+            self.logg.error(f"Hamamatsu sCMOS (red) not loaded: {e}")
+        # the camera single-camera tasks (focus finding, AO, calibrations) use; set by the executor
+        self.img_cam = next(iter(self.cameras.values()), None)
         try:
             self.dpc_cam = thorlab_scmos.ThorCMOS(logg=self.logg)
         except Exception as e:
@@ -69,10 +76,11 @@ class DeviceManager:
             self.logg.error(f"{e}")
 
     def close(self):
-        try:
-            self.img_cam.close()
-        except Exception as e:
-            self.logg.error(f"{e}")
+        for cam in self.cameras.values():
+            try:
+                cam.close()
+            except Exception as e:
+                self.logg.error(f"{e}")
         try:
             self.dpc_cam.close()
         except Exception as e:

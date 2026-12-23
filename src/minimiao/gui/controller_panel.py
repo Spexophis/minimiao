@@ -14,6 +14,12 @@ except ImportError as e:
     from minimiao.gui import custom_widgets as cw
 
 
+# camera selector entry -> channels to run; the first one is used by the single-camera tasks
+CAMERA_SELECTIONS = {"Revealer (Green)": ["green"],
+                     "Hamamatsu (Red)": ["red"],
+                     "Both": ["green", "red"]}
+
+
 class ControlPanel(QWidget):
     Signal_check_emccd_temperature = pyqtSignal()
     Signal_switch_emccd_cooler = pyqtSignal(bool)
@@ -91,7 +97,7 @@ class ControlPanel(QWidget):
         self.QDoubleSpinBox_emccd_t_transfer = cw.DoubleSpinBoxWidget(0, 10, 0.001, 5, 0.008)
         self.QLCDNumber_emccd_frame_rate = cw.LCDNumberWidget(25, 4)
 
-        emccd_scroll_layout.addRow(cw.LabelWidget(str('EMCCD')))
+        emccd_scroll_layout.addRow(cw.LabelWidget(str('Revealer (Green)')))
         emccd_scroll_layout.addRow(cw.FrameWidget())
         emccd_scroll_layout.addRow(cw.LabelWidget(str('Temperature')), self.QLCDNumber_emccd_tempetature)
         emccd_scroll_layout.addRow(self.QPushButton_emccd_cooler_check, self.QPushButton_emccd_cooler_switch)
@@ -116,7 +122,7 @@ class ControlPanel(QWidget):
         self.QDoubleSpinBox_scmos_t_exposure = cw.DoubleSpinBoxWidget(0, 10, 0.001, 5, 0.001)
         self.QDoubleSpinBox_scmos_t_standby = cw.DoubleSpinBoxWidget(0, 10, 0.001, 5, 0.002)
 
-        scmos_scroll_layout.addRow(cw.LabelWidget(str('sCMOS')))
+        scmos_scroll_layout.addRow(cw.LabelWidget(str('DPC Camera')))
         scmos_scroll_layout.addRow(cw.FrameWidget())
         scmos_scroll_layout.addRow(cw.LabelWidget(str('X')), self.QSpinBox_scmos_coordinate_x)
         scmos_scroll_layout.addRow(cw.LabelWidget(str('Y')), self.QSpinBox_scmos_coordinate_y)
@@ -138,7 +144,7 @@ class ControlPanel(QWidget):
         self.QDoubleSpinBox_cmos_t_exposure = cw.DoubleSpinBoxWidget(0, 10, 0.001, 5, 0.001)
         self.QDoubleSpinBox_cmos_t_standby = cw.DoubleSpinBoxWidget(0, 10, 0.001, 5, 0.050)
 
-        cmos_scroll_layout.addRow(cw.LabelWidget(str('CMOS')))
+        cmos_scroll_layout.addRow(cw.LabelWidget(str('Hamamatsu (Red)')))
         cmos_scroll_layout.addRow(cw.FrameWidget())
         cmos_scroll_layout.addRow(cw.LabelWidget(str('X')), self.QSpinBox_cmos_coordinate_x)
         cmos_scroll_layout.addRow(cw.LabelWidget(str('Y')), self.QSpinBox_cmos_coordinate_y)
@@ -345,7 +351,7 @@ class ControlPanel(QWidget):
         daq_scroll_layout.addWidget(cw.LabelWidget(str('DO#3 - L488')), 0, 5, 1, 1)
         daq_scroll_layout.addWidget(self.QDoubleSpinBox_ttl_start_read_488, 1, 5, 1, 1)
         daq_scroll_layout.addWidget(self.QDoubleSpinBox_ttl_stop_read_488, 2, 5, 1, 1)
-        daq_scroll_layout.addWidget(cw.LabelWidget(str('DO#4 - iXon')), 0, 6, 1, 1)
+        daq_scroll_layout.addWidget(cw.LabelWidget(str('DO#4 - Cameras')), 0, 6, 1, 1)
         daq_scroll_layout.addWidget(self.QDoubleSpinBox_ttl_start_emccd, 1, 6, 1, 1)
         daq_scroll_layout.addWidget(self.QDoubleSpinBox_ttl_stop_emccd, 2, 6, 1, 1)
         daq_scroll_layout.addWidget(cw.LabelWidget(str('DO#5 - Kira')), 0, 8, 1, 1)
@@ -388,7 +394,7 @@ class ControlPanel(QWidget):
         group = cw.GroupWidget()
         acq_scroll_area, acq_scroll_layout = cw.create_scroll_area("G")
 
-        self.QComboBox_imaging_camera_selection = cw.ComboBoxWidget(list_items=["EMCCD", "sCMOS"])
+        self.QComboBox_imaging_camera_selection = cw.ComboBoxWidget(list_items=list(CAMERA_SELECTIONS))
         self.QComboBox_live_modes = cw.ComboBoxWidget(list_items=["Widefield", "SIM", "NLSIM"])
         self.QPushButton_video = cw.PushButtonWidget("Video", checkable=True)
         self.QPushButton_fft = cw.PushButtonWidget("FFT", checkable=True, enable=False)
@@ -538,9 +544,14 @@ class ControlPanel(QWidget):
     def get_cmos_exposure(self):
         return self.QDoubleSpinBox_cmos_t_exposure.value()
 
-    def get_imaging_camera(self):
-        detection_device = self.QComboBox_imaging_camera_selection.currentIndex()
-        return detection_device
+    def get_imaging_cameras(self):
+        """Channels of the cameras to run: ["green"], ["red"] or ["green", "red"]."""
+        return list(CAMERA_SELECTIONS[self.QComboBox_imaging_camera_selection.currentText()])
+
+    def _lock_camera_selection(self):
+        """The camera selection cannot change while live or acquisition is running."""
+        running = self.QPushButton_video.isChecked() or self.QPushButton_acquire.isChecked()
+        self.QComboBox_imaging_camera_selection.setEnabled(not running)
 
     @pyqtSlot()
     def read_deck(self):
@@ -740,6 +751,7 @@ class ControlPanel(QWidget):
 
     @pyqtSlot()
     def run_video(self):
+        self._lock_camera_selection()
         vm = self.QComboBox_live_modes.currentText()
         if self.QPushButton_video.isChecked():
             self.Signal_video.emit(True, vm)
@@ -789,6 +801,7 @@ class ControlPanel(QWidget):
 
     @pyqtSlot()
     def run_acquisition(self):
+        self._lock_camera_selection()
         if self.QPushButton_acquire.isChecked():
             acq_mode = self.QComboBox_acquisition_modes.currentText()
             acq_num = self.QSpinBox_acquisition_number.value()

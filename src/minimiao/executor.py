@@ -53,6 +53,8 @@ class CommandExecutor(QObject):
         self.logg = logg or logger.setup_logging()
         self._set_signal_executions()
         self._initial_setup()
+        self.active_cams = {}  # channel -> camera of the current run, see select_cameras()
+        self.img_channel = None
         self.lasers = []
         self.slm_seq = ""
         self.task_worker = None
@@ -140,10 +142,11 @@ class CommandExecutor(QObject):
     @pyqtSlot()
     def check_emdccd_temperature(self):
         try:
-            self.devs.img_cam.get_temperature()
-            self.ctrl_panel.display_emccd_temperature(self.devs.img_cam.temperature)
+            cam = self.devs.cameras["green"]  # temperature and cooler controls are the Revealer's
+            cam.get_temperature()
+            self.ctrl_panel.display_emccd_temperature(cam.temperature)
         except Exception as e:
-            self.logg.error(f"CCD Camera Error: {e}")
+            self.logg.error(f"Revealer Camera Error: {e!r}")
 
     @pyqtSlot(bool)
     def switch_emdccd_cooler(self, sw: bool):
@@ -154,15 +157,15 @@ class CommandExecutor(QObject):
 
     def switch_emdccd_cooler_on(self):
         try:
-            self.devs.img_cam.cooler_on()
+            self.devs.cameras["green"].cooler_on()
         except Exception as e:
-            self.logg.error(f"CCD Camera Error: {e}")
+            self.logg.error(f"Revealer Camera Error: {e!r}")
 
     def switch_emdccd_cooler_off(self):
         try:
-            self.devs.img_cam.cooler_off()
+            self.devs.cameras["green"].cooler_off()
         except Exception as e:
-            self.logg.error(f"CCD Camera Error: {e}")
+            self.logg.error(f"Revealer Camera Error: {e!r}")
 
     @pyqtSlot()
     def deck_read_position(self):
@@ -358,25 +361,35 @@ class CommandExecutor(QObject):
     def set_retard_phase(self, v: float):
         self.devs.daq.set_retarder_phase([v], [2])
 
+    def select_cameras(self, channels):
+        """Set the cameras the next run uses; the first channel is the one single-camera tasks work with."""
+        missing = [ch for ch in channels if ch not in self.devs.cameras]
+        if missing:
+            raise RuntimeError(f"Camera not available: {', '.join(missing)}")
+        self.active_cams = {ch: self.devs.cameras[ch] for ch in channels}
+        self.img_channel = channels[0]
+        self.devs.img_cam = self.active_cams[self.img_channel]
+
     def set_camera_roi(self):
-        try:
-            self.devs.img_cam.t_exposure = self.ctrl_panel.get_emccd_exposure()
-            x, y, nx, ny, bn = self.ctrl_panel.get_emccd_roi()
-            if isinstance(self.devs.img_cam, devices.andor_emccd.EMCCDCamera):
-                self.devs.img_cam.bin_h, self.devs.img_cam.bin_v = bn, bn
-                self.devs.img_cam.start_h, self.devs.img_cam.end_h = x, x + nx - 1
-                self.devs.img_cam.start_v, self.devs.img_cam.end_v = y, y + ny - 1
-                self.devs.img_cam.gain = self.ctrl_panel.get_emccd_gain()
-            if isinstance(self.devs.img_cam, devices.hamamatsu_scmos.HamamatsuCamera):
-                self.devs.img_cam.pixels_x, self.devs.img_cam.pixels_y = nx, ny
-                self.devs.img_cam.start_h, self.devs.img_cam.end_h = x, x + nx - 1
-                self.devs.img_cam.start_v, self.devs.img_cam.end_v = y, y + ny - 1
-            if isinstance(self.devs.img_cam, devices.revealer_scmos.RevealerCamera):
-                self.devs.img_cam.pixels_x, self.devs.img_cam.pixels_y = nx, ny
-                self.devs.img_cam.start_h, self.devs.img_cam.end_h = x, x + nx - 1
-                self.devs.img_cam.start_v, self.devs.img_cam.end_v = y, y + ny - 1
-        except Exception as e:
-            self.logg.error(f"Camera Error: {e}")
+        rois = {"green": self.ctrl_panel.get_emccd_roi, "red": self.ctrl_panel.get_cmos_roi}
+        for ch, cam in self.active_cams.items():
+            try:
+                x, y, nx, ny, bn = rois[ch]()
+                cam.pixels_x, cam.pixels_y = nx, ny
+                cam.start_h, cam.end_h = x, x + nx - 1
+                cam.start_v, cam.end_v = y, y + ny - 1
+            except Exception as e:
+                self.logg.error(f"Camera Error ({ch}): {e}")
+
+    def set_camera_timing(self, exposure, **kwargs):
+        """All active cameras get the same exposure; the trigger cycle has to fit the slowest of them."""
+        cams = self.active_cams.values()
+        for cam in cams:
+            cam.t_exposure = exposure
+        self.trg.update_camera_parameters(initial_time=max(cam.t_clean for cam in cams),
+                                          exposure_time=exposure,
+                                          standby_time=max(cam.t_readout for cam in cams),
+                                          frame_rate=min(cam.fps for cam in cams), **kwargs)
 
     @pyqtSlot(int)
     def update_daq_sample_rate(self, sr: int):
@@ -402,22 +415,46 @@ class CommandExecutor(QObject):
             self.logg.error(f"Trigger Error: {e}")
 
     def prepare_camera(self):
-        if isinstance(self.devs.img_cam, devices.andor_emccd.EMCCDCamera):
-            self.devs.img_cam.set_roi()
-            self.devs.img_cam.set_acquisition_mode(3)
-            self.devs.img_cam.set_exposure_time()
-            self.devs.img_cam.set_gain()
-            self.devs.img_cam.set_kinetic_cycle_time(self.trg.cycle_time)
-            self.devs.img_cam.set_kinetics_num(10000)
-            self.devs.img_cam.get_acquisition_timings()
-        if isinstance(self.devs.img_cam, devices.hamamatsu_scmos.HamamatsuCamera):
-            self.devs.img_cam.set_roi()
-            self.devs.img_cam.set_exposure_time()
-        if isinstance(self.devs.img_cam, devices.revealer_scmos.RevealerCamera):
-            self.devs.img_cam.set_roi()
-            self.devs.img_cam.set_exposure_time()
+        for cam in self.active_cams.values():
+            if isinstance(cam, devices.hamamatsu_scmos.HamamatsuCamera):
+                cam.prepare_live()  # an acquisition leaves its own (small) ring buffer size behind
+            cam.set_roi()
+            cam.set_exposure_time()
+        self.viewer.switch_camera({ch: (cam.pixels_y, cam.pixels_x) for ch, cam in self.active_cams.items()})
+
+    def start_cameras_live(self):
+        for ch, cam in self.active_cams.items():
+            if cam.start_live() is False:
+                raise RuntimeError(f"{ch} camera did not start")
+            cam.data.on_update(self.viewer.camera_callback(ch))
+
+    def start_cameras_acquisition(self, n, fd, fn):
+        for ch, cam in self.active_cams.items():
+            # both cameras save into the same folder, the channel keeps their file names apart
+            if cam.start_data_acquisition(n=n, fd=fd, fn=f"{fn}_{ch}") is False:
+                raise RuntimeError(f"{ch} camera did not start")
+            cam.data.on_update(self.viewer.camera_callback(ch))
+
+    def running_cameras(self):
+        """Every camera that was started, also one that is not in the current selection any more."""
+        return {ch: cam for ch, cam in self.devs.cameras.items() if cam.acq_thread is not None}
+
+    def stop_cameras_live(self):
+        for ch, cam in self.running_cameras().items():
+            try:
+                cam.stop_live()
+            except Exception as e:
+                self.logg.error(f"Error stopping {ch} camera: {e}")
+
+    def stop_cameras_acquisition(self):
+        for ch, cam in self.running_cameras().items():
+            try:
+                cam.stop_data_acquisition()
+            except Exception as e:
+                self.logg.error(f"Error stopping {ch} camera: {e}")
 
     def prepare_video(self, vd_mod):
+        self.select_cameras(self.ctrl_panel.get_imaging_cameras())
         self.update_trigger_parameters()
         self.lasers = self.ctrl_panel.get_lasers()
         self.set_lasers(self.lasers)
@@ -426,13 +463,8 @@ class CommandExecutor(QObject):
         self.trg.update_slm_parameters(total_time=slm_total, on_time=slm_on, end_time=slm_end)
         ang, phs, rot = self.ctrl_panel.get_sim_parameters()
         self.set_camera_roi()
-        self.devs.img_cam.t_exposure = slm_on + 5e-6
         interval_t, transfer_t = self.ctrl_panel.get_camera_times()
-        self.trg.update_camera_parameters(initial_time=self.devs.img_cam.t_clean,
-                                          exposure_time=self.devs.img_cam.t_exposure,
-                                          standby_time=self.devs.img_cam.t_readout,
-                                          frame_rate=self.devs.img_cam.fps,
-                                          interval_time=interval_t, transfer_time=transfer_t)
+        self.set_camera_timing(slm_on + 5e-6, interval_time=interval_t, transfer_time=transfer_t)
         if vd_mod == "Widefield":
             dtr, chs, atr, ach = self.trg.generate_digital_triggers(self.lasers, 0)
         elif vd_mod == "SIM":
@@ -451,7 +483,6 @@ class CommandExecutor(QObject):
         else:
             raise Exception(f"Invalid Live Mode")
         self.prepare_camera()
-        self.viewer.switch_camera(self.devs.img_cam.pixels_y, self.devs.img_cam.pixels_x)
         self.ctrl_panel.display_emccd_timings(exposure_time=self.trg.exposure_time, kinetic_time=self.trg.cycle_time)
         self.devs.daq.write_triggers(digital_sequences_dev1=dtr, digital_channels_dev1=chs,
                                      analog_sequences_dev1=atr, analog_channels_dev1=ach,
@@ -477,8 +508,7 @@ class CommandExecutor(QObject):
     def start_video(self):
         try:
             self.devs.slm.activate()
-            self.devs.img_cam.start_live()
-            self.devs.img_cam.data.on_update(self.viewer.on_camera_update_from_thread)
+            self.start_cameras_live()
             time.sleep(2.0)
             self.devs.daq.run_triggers()
             self.logg.info("Live Video Started")
@@ -491,7 +521,7 @@ class CommandExecutor(QObject):
         try:
             self.devs.daq.stop_triggers()
             time.sleep(0.04)
-            self.devs.img_cam.stop_live()
+            self.stop_cameras_live()
             self.logg.info(r"Live Video Stopped")
             self.devs.slm.deactivate()
             self.lasers_off()
@@ -513,22 +543,22 @@ class CommandExecutor(QObject):
                 self.viewer.fft_worker.stop()
                 self.viewer.fft_worker = None
 
-    @pyqtSlot()
-    def profile_plot(self):
+    def _plot_profiles(self, overlay):
         try:
             ax = self.ctrl_panel.get_profile_axis()
-            self.viewer.plot_trace(ipr.get_profile(self.viewer.image_viewer._display_frame, ax, norm=True))
+            for frame, color in self.viewer.displayed_frames():
+                self.viewer.plot_trace(ipr.get_profile(frame, ax, norm=True), overlay=overlay, color=color)
+                overlay = True
         except Exception as e:
             self.logg.error(f"Error plotting profile: {e}")
 
     @pyqtSlot()
+    def profile_plot(self):
+        self._plot_profiles(overlay=False)
+
+    @pyqtSlot()
     def plot_add(self):
-        try:
-            ax = self.ctrl_panel.get_profile_axis()
-            self.viewer.plot_trace(ipr.get_profile(self.viewer.image_viewer._display_frame, ax, norm=True),
-                                   overlay=True)
-        except Exception as e:
-            self.logg.error(f"Error plotting profile: {e}")
+        self._plot_profiles(overlay=True)
 
     @pyqtSlot()
     def plot_trigger(self):
@@ -724,6 +754,7 @@ class CommandExecutor(QObject):
                 self.stop_acquisition()
 
     def prepare_acquisition(self, aqm, aqn):
+        self.select_cameras(self.ctrl_panel.get_imaging_cameras())
         self.update_trigger_parameters()
         self.lasers = self.ctrl_panel.get_lasers()
         self.set_lasers(self.lasers)
@@ -731,11 +762,7 @@ class CommandExecutor(QObject):
         slm_total, slm_end, slm_on = self.devs.slm.select_order(self.devs.slm.ord_dict[self.slm_seq])
         self.trg.update_slm_parameters(total_time=slm_total, on_time=slm_on, end_time=slm_end)
         self.set_camera_roi()
-        self.devs.img_cam.t_exposure = slm_on + 5e-6
-        self.trg.update_camera_parameters(initial_time=self.devs.img_cam.t_clean,
-                                          exposure_time=self.devs.img_cam.t_exposure,
-                                          standby_time=self.devs.img_cam.t_readout,
-                                          frame_rate=self.devs.img_cam.fps)
+        self.set_camera_timing(slm_on + 5e-6)
         if aqm == "2D_WideField":
             dtr, chs, atr, ach = self.trg.generate_digital_triggers(self.lasers, 0)
             self.devs.daq.write_triggers(digital_sequences_dev1=np.tile(dtr, aqn), digital_channels_dev1=chs,
@@ -771,15 +798,13 @@ class CommandExecutor(QObject):
         else:
             raise Exception(f"Invalid Acquisition Mode")
         self.prepare_camera()
-        self.viewer.switch_camera(self.devs.img_cam.pixels_y, self.devs.img_cam.pixels_x)
         self.ctrl_panel.display_emccd_timings(exposure_time=self.trg.exposure_time, kinetic_time=self.trg.cycle_time)
         return pos
 
     def start_acquisition(self, fdn: str, labl: str, acq_num: int):
         try:
             self.devs.slm.activate()
-            self.devs.img_cam.start_data_acquisition(n=acq_num, fd=fdn, fn=labl)
-            self.devs.img_cam.data.on_update(self.viewer.on_camera_update_from_thread)
+            self.start_cameras_acquisition(n=acq_num, fd=fdn, fn=labl)
             time.sleep(2.0)
             self.devs.daq.run_triggers()
         except Exception as e:
@@ -791,7 +816,7 @@ class CommandExecutor(QObject):
         try:
             self.devs.daq.stop_triggers()
             time.sleep(0.04)
-            self.devs.img_cam.stop_data_acquisition()
+            self.stop_cameras_acquisition()
             self.lasers_off()
             self.devs.slm.deactivate()
             self.reset_piezo_positions()
@@ -799,6 +824,7 @@ class CommandExecutor(QObject):
             self.logg.error(f"Error stop acquisition: {e}")
 
     def prepare_sim_acquisition(self, aqm):
+        self.select_cameras(self.ctrl_panel.get_imaging_cameras())
         self.update_trigger_parameters()
         self.lasers = self.ctrl_panel.get_lasers()
         self.set_lasers(self.lasers)
@@ -807,11 +833,7 @@ class CommandExecutor(QObject):
         self.trg.update_slm_parameters(total_time=slm_total, on_time=slm_on, end_time=slm_end)
         ang, phs, rot = self.ctrl_panel.get_sim_parameters()
         self.set_camera_roi()
-        self.devs.img_cam.t_exposure = slm_on + 5e-6
-        self.trg.update_camera_parameters(initial_time=self.devs.img_cam.t_clean,
-                                          exposure_time=self.devs.img_cam.t_exposure,
-                                          standby_time=self.devs.img_cam.t_readout,
-                                          frame_rate=self.devs.img_cam.fps)
+        self.set_camera_timing(slm_on + 5e-6)
         if aqm == "2D_SIM":
             dtr, chs, atr, ach = self.trg.generate_sim_triggers(ang, phs, rot)
             self.devs.daq.write_triggers(digital_sequences_dev1=dtr, digital_channels_dev1=chs,
@@ -860,7 +882,6 @@ class CommandExecutor(QObject):
         else:
             raise Exception(f"Invalid Acquisition Mode")
         self.prepare_camera()
-        self.viewer.switch_camera(self.devs.img_cam.pixels_y, self.devs.img_cam.pixels_x)
         self.ctrl_panel.display_emccd_timings(exposure_time=self.trg.exposure_time, kinetic_time=self.trg.cycle_time)
         return ang, phs
 
@@ -868,8 +889,7 @@ class CommandExecutor(QObject):
         try:
             acq_num = ang * phs
             self.devs.slm.activate()
-            self.devs.img_cam.start_data_acquisition(n=acq_num, fd=fdn, fn=labl)
-            self.devs.img_cam.data.on_update(self.viewer.on_camera_update_from_thread)
+            self.start_cameras_acquisition(n=acq_num, fd=fdn, fn=labl)
             self._sim_stop.clear()
             self._sim_thread = threading.Thread(target=self._sim_acquisition_loop, daemon=True)
             self._sim_thread.start()
@@ -898,7 +918,7 @@ class CommandExecutor(QObject):
             time.sleep(0.1)
             self.devs.daq.stop_triggers()
             time.sleep(0.04)
-            self.devs.img_cam.stop_data_acquisition()
+            self.stop_cameras_acquisition()
             self.lasers_off()
             self.devs.slm.deactivate()
             self.reset_piezo_positions()
@@ -913,6 +933,7 @@ class CommandExecutor(QObject):
                 df_pos.to_excel(writer, sheet_name=f"axis_{i}", index=False)
 
     def prepare_task(self, single=True):
+        self.select_cameras(self.ctrl_panel.get_imaging_cameras()[:1])  # tasks evaluate one camera
         self.update_trigger_parameters()
         self.lasers = self.ctrl_panel.get_lasers()
         self.set_lasers(self.lasers)
@@ -920,16 +941,10 @@ class CommandExecutor(QObject):
         slm_total, slm_end, slm_on = self.devs.slm.select_order(self.devs.slm.ord_dict[self.slm_seq])
         self.trg.update_slm_parameters(total_time=slm_total, on_time=slm_on, end_time=slm_end)
         self.set_camera_roi()
-        self.devs.img_cam.t_exposure = slm_on + 5e-6
         interval_t, transfer_t = self.ctrl_panel.get_camera_times()
-        self.trg.update_camera_parameters(initial_time=self.devs.img_cam.t_clean,
-                                          exposure_time=self.devs.img_cam.t_exposure,
-                                          standby_time=self.devs.img_cam.t_readout,
-                                          frame_rate=self.devs.img_cam.fps,
-                                          interval_time=interval_t, transfer_time=transfer_t)
+        self.set_camera_timing(slm_on + 5e-6, interval_time=interval_t, transfer_time=transfer_t)
         dtr, chs, atr, ach = self.trg.generate_digital_triggers(self.lasers, 0)
         self.prepare_camera()
-        self.viewer.switch_camera(self.devs.img_cam.pixels_y, self.devs.img_cam.pixels_x)
         self.devs.daq.write_triggers(digital_sequences_dev1=dtr, digital_channels_dev1=chs,
                                      analog_sequences_dev1=atr, analog_channels_dev1=ach,
                                      finite=single, trg=False)
@@ -979,7 +994,7 @@ class CommandExecutor(QObject):
             self.devs.slm.activate()
             # self.devs.cam_set[self.cameras["focus_lock"]].start_live()
             self.devs.img_cam.start_live()
-            self.devs.img_cam.data.on_update(self.viewer.on_camera_update_from_thread)
+            self.devs.img_cam.data.on_update(self.viewer.camera_callback(self.img_channel))
             self.devs.piezo.move_position(2, zps[0])
             time.sleep(2.0)
             self.trigger_and_capture()
@@ -1269,7 +1284,7 @@ class CommandExecutor(QObject):
             cmd = self.devs.dfm.dpp_cmd[self.devs.dfm.current_cmd].copy()
             self.devs.slm.activate()
             self.devs.img_cam.start_live()
-            self.devs.img_cam.data.on_update(self.viewer.on_camera_update_from_thread)
+            self.devs.img_cam.data.on_update(self.viewer.camera_callback(self.img_channel))
             self.logg.info("Sensorless AO iterations start")
             self.devs.dfm.set_dpp(cmd)
             time.sleep(2.0)
@@ -1406,7 +1421,7 @@ class CommandExecutor(QObject):
             za, mv = [], []
             self.devs.slm.activate()
             self.devs.img_cam.start_live()
-            self.devs.img_cam.data.on_update(self.viewer.on_camera_update_from_thread)
+            self.devs.img_cam.data.on_update(self.viewer.camera_callback(self.img_channel))
             self.devs.dfm.set_dpp(cmd)
             time.sleep(2.0)
             self.trigger_and_capture()

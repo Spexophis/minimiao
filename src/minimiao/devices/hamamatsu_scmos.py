@@ -2445,6 +2445,7 @@ class HamamatsuCamera:
             self.logg.info('Start live image')
         else:
             self.logg.error(format(Dcamapi.lasterr()))
+            return False
 
     def stop_live(self):
         if self.acq_thread is not None:
@@ -2513,6 +2514,7 @@ class HamamatsuCamera:
             self.logg.info('Start live image')
         else:
             self.logg.error(format(Dcamapi.lasterr()))
+            return False
 
     def stop_data_acquisition(self):
         if self.acq_thread is not None:

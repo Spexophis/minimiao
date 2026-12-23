@@ -40,6 +40,8 @@ class CameraAcquisitionThread(threading.Thread):
         with self.condition:
             self._running = False
             self.condition.notify()  # Wake up thread immediately
+        if self.ident is None:  # never started (the camera failed to start), join() would raise
+            return
         self.join(timeout=timeout)
         if self.is_alive():
             self.cam.logg.error("CameraAcquisitionThread did not exit within %.1fs; ", timeout)
@@ -270,10 +272,10 @@ class FFTWorker(QThread):
         f = frame_u16
         self._latest = np.array(f, copy=True)
 
-    def _ensure_window(self, n: int):
-        if self._win is None or self._win.shape[0] != n:
-            w1 = np.hanning(n).astype(np.float32)
-            self._win = np.outer(w1, w1)
+    def _ensure_window(self, shape):
+        if self._win is None or self._win.shape != shape:
+            h, w = shape
+            self._win = np.outer(np.hanning(h), np.hanning(w)).astype(np.float32)
 
     def run(self):
         period = 1.0 / max(self.fps, 0.1)
@@ -290,8 +292,7 @@ class FFTWorker(QThread):
                 continue
 
             img = self._latest
-            n = img.shape[0]
-            self._ensure_window(n)
+            self._ensure_window(img.shape)
 
             ft = np.fft.fftshift(np.fft.fft2(img * self._win))
             mag = np.log1p(np.abs(ft)).astype(np.float32)
