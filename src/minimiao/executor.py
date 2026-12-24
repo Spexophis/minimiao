@@ -1742,15 +1742,32 @@ class CommandExecutor(QObject):
         self.rec.prepare_point_scan_live_recon()
         self._arm_detectors(self.rec, dtr.shape[-1])
 
-    def sensorless_iteration(self, dms, src):
-        ims = []
-        for dmsp in dms:
-            self.devs.dfm.set_dm(dmsp)
-            time.sleep(0.016)
+    def sensorless_iteration(self, dms, src, repetition=1, label=""):
+        """One averaged image (mean of ``repetition`` scans) per DM command.
+
+        The repetitions go through all commands in turn, forwards then backwards,
+        instead of repeating each command on its own: bleaching and drift then
+        affect every command about equally and do not pull the fitted peak."""
+        sums = [None] * len(dms)
+        for rep in range(repetition):
+            if repetition > 1 and label:
+                self.sig_task_text.emit(f"{label}, repetition {rep + 1} / {repetition}")
+            order = range(len(dms)) if rep % 2 == 0 else reversed(range(len(dms)))
+            for i in order:
+                self.devs.dfm.set_dm(dms[i])
+                time.sleep(0.016)
+                self.one_scan()
+                img = np.array(self.rec.live_rec[src], dtype=np.float64)
+                sums[i] = img if sums[i] is None else sums[i] + img
+        return [(im / repetition).astype(np.float32) for im in sums]
+
+    def _averaged_scan(self, src, repetition=1):
+        """Mean image of ``repetition`` scans with the present DM command."""
+        total = 0.0
+        for _ in range(repetition):
             self.one_scan()
-            img = np.array(self.rec.live_rec[src]).astype(np.float32)
-            ims.append(img)
-        return ims
+            total = total + np.array(self.rec.live_rec[src], dtype=np.float64)
+        return (total / repetition).astype(np.float32)
 
     def one_scan(self):
         self.rec.prepare_point_scan_live_recon()
@@ -1764,6 +1781,7 @@ class CommandExecutor(QObject):
         src, mf, err = self.ao_panel.get_sensorless_parameters()
         return {"mth": self.ctrl_panel.get_live_mode(), "src": src, "mf": mf, "err": err,
                 "iteration": self.ao_panel.get_sensorless_iteration(),
+                "repetition": self.ao_panel.get_sensorless_repetition(),
                 "md": self.ao_panel.get_img_wfs_method(),
                 "pmt_enabled": self.ctrl_panel.pmt_enabled()}
 
@@ -1796,13 +1814,14 @@ class CommandExecutor(QObject):
         try:
             mode_start, mode_stop, amp_start, amp_step, amp_step_number = settings["iteration"]
             md = settings["md"]
+            reps = max(int(settings.get("repetition", 1)), 1)
             amprange = [amp_start + step_number * amp_step for step_number in range(amp_step_number)]
             results = [('Mode', 'Amp', 'Metric')]
             za = []
             mv = []
             zp = [0] * self.devs.dfm.n_zernike
             cmd = self.devs.dfm.dm_cmd[self.devs.dfm.current_cmd]
-            self.logg.info("Sensorless AO iterations start")
+            self.logg.info(f"Sensorless AO iterations start ({reps} image(s) averaged per mode and amplitude)")
             self.devs.dfm.set_dm(cmd)
             time.sleep(0.016)
             if err:
@@ -1819,20 +1838,19 @@ class CommandExecutor(QObject):
                     mts = [ipr.gauss_metric(img, s=False) for img in images]
                 if mf == "GaussSum(Intensity)":
                     mts = [ipr.gauss_metric(img, s=True) for img in images]
-                std = np.std(mts)
+                # spread of single images; an average of n images varies sqrt(n) less
+                std = np.std(mts) / np.sqrt(reps)
                 fn = new_folder + r"\original.tiff"
                 tf.imwrite(str(fn), np.asarray(images))
             else:
-                self.one_scan()
                 fn = new_folder + r"\original.tiff"
-                img = np.array(self.rec.live_rec[src])
-                tf.imwrite(str(fn), img)
+                tf.imwrite(str(fn), self._averaged_scan(src, reps))
             for mode in range(mode_start, mode_stop + 1):
                 self.sig_task_text.emit(f"Zernike mode #{mode}")
-                labels = ["zm%0.2d_amp%.4f" % (mode, amp) for amp in amprange]
+                labels = ["zm%0.2d_amp%.4f" % (mode, amp) + (f"_avg{reps}" if reps > 1 else "") for amp in amprange]
                 cmds = [self.devs.dfm.cmd_add(self.devs.dfm.get_zernike_cmd(mode, amp, method=md), cmd) for amp in
                         amprange]
-                images = self.sensorless_iteration(cmds, src)
+                images = self.sensorless_iteration(cmds, src, reps, label=f"Zernike mode #{mode}")
                 if mf == "Max(Intensity)":
                     mts = [img.max() for img in images]
                 if mf == "Sum(Intensity)":
@@ -1868,10 +1886,8 @@ class CommandExecutor(QObject):
                         tif.write(img, description=label)
             self.devs.dfm.set_dm(cmd)
             time.sleep(0.016)
-            self.one_scan()
             fn = new_folder + r"\final.tiff"
-            img = np.array(self.rec.live_rec[src]).astype(np.float32)
-            tf.imwrite(str(fn), img)
+            tf.imwrite(str(fn), self._averaged_scan(src, reps))
             self.devs.dfm.dm_cmd.append(cmd)
             i = len(self.devs.dfm.dm_cmd) - 1
             self.devs.dfm.current_cmd = i

@@ -87,6 +87,8 @@ class AOPanel(QWidget):
         self.QSpinBox_zernike_mode_stop = cw.SpinBoxWidget(1, 64, 1, 10)
         self.QDoubleSpinBox_zernike_mode_amps_start = cw.DoubleSpinBoxWidget(-50, 50, 0.005, 3, -0.01)
         self.QDoubleSpinBox_zernike_mode_amps_step = cw.DoubleSpinBoxWidget(-50, 50, 0.005, 3, 0.01)
+        self.QSpinBox_sensorless_repetition = cw.SpinBoxWidget(1, 100, 1, 1)
+        self.QSpinBox_sensorless_repetition.setToolTip("Images averaged for every Zernike mode and amplitude")
         self.QComboBox_img_src = cw.ComboBoxWidget(list_items=['APD', 'PMT'], length=64)
         self.QComboBox_metric = cw.ComboBoxWidget(list_items=['Max(Intensity)', 'Sum(Intensity)',
                                                               "GaussPeak(Intensity)", "GaussSum(Intensity)"])
@@ -107,8 +109,10 @@ class AOPanel(QWidget):
         sensorless_scroll_layout.addWidget(self.QComboBox_img_src, 7, 0, 1, 1)
         sensorless_scroll_layout.addWidget(cw.LabelWidget(str('Image Metric')), 6, 1, 1, 1)
         sensorless_scroll_layout.addWidget(self.QComboBox_metric, 7, 1, 1, 1)
-        sensorless_scroll_layout.addWidget(self.QRadioButton_sensorless_error, 8, 0, 1, 1)
-        sensorless_scroll_layout.addWidget(self.QPushButton_sensorless_run, 8, 1, 1, 1)
+        sensorless_scroll_layout.addWidget(cw.LabelWidget(str('Repetition')), 8, 0, 1, 1)
+        sensorless_scroll_layout.addWidget(self.QSpinBox_sensorless_repetition, 8, 1, 1, 1)
+        sensorless_scroll_layout.addWidget(self.QRadioButton_sensorless_error, 9, 0, 1, 1)
+        sensorless_scroll_layout.addWidget(self.QPushButton_sensorless_run, 9, 1, 1, 1)
 
         group_layout = QHBoxLayout(group)
         group_layout.addWidget(sensorless_scroll_area)
@@ -179,6 +183,10 @@ class AOPanel(QWidget):
     def get_sensorless_iteration(self):
         return (self.QSpinBox_zernike_mode_start.value(), self.QSpinBox_zernike_mode_stop.value(),
                 self.QDoubleSpinBox_zernike_mode_amps_start.value(), self.QDoubleSpinBox_zernike_mode_amps_step.value(), 3)
+
+    def get_sensorless_repetition(self):
+        """Images averaged per mode and amplitude."""
+        return self.QSpinBox_sensorless_repetition.value()
 
     def get_sensorless_parameters(self):
         return self.QComboBox_img_src.currentIndex(), self.QComboBox_metric.currentText(), self.QRadioButton_sensorless_error.isChecked()
