@@ -84,6 +84,25 @@ class NIDAQ:
     def reset_daq(self):
         for device in self.devices:
             device.reset_device()
+        self.digital_lines_low()  # a reset leaves the lines undriven
+
+    def digital_lines_low(self) -> bool:
+        """Drive every digital output line (laser TTLs, APD gate) low.
+
+        The card holds each line at its last value when a task stops. A live
+        scan is stopped anywhere in its frame, so a laser TTL can be left high
+        and the laser, in digital modulation, keeps emitting. Returns False
+        (and logs an error) if the lines could not be written; not possible
+        while a scan's own digital output task exists."""
+        try:
+            with nidaqmx.Task() as task:
+                for line in self.digital_output_channels:
+                    task.do_channels.add_do_chan(line, line_grouping=LineGrouping.CHAN_PER_LINE)
+                task.write([False] * len(self.digital_output_channels), auto_start=True)
+            return True
+        except Exception as e:
+            self.logg.error("Digital lines not set low (a laser TTL may still be high): %s", e)
+            return False
 
     @property
     def photon_counter_length(self) -> int:
@@ -561,6 +580,8 @@ class NIDAQ:
             if self._active[key]:
                 task.close()
         self._each_task(_close)
+        if self._active["digital_out"]:
+            self.digital_lines_low()  # at once: the lines keep the scan's last value
         for key in ("analog_out", "analog_in", "digital_out"):
             if self._active[key]:
                 self.tasks[key] = None

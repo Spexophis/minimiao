@@ -477,15 +477,35 @@ class CommandExecutor(QObject):
         """Configured lasers in trigger-channel order (those that connected)."""
         return [n for n in self.LASER_NAMES if n in getattr(self.devs.laser, "lasers", {})]
 
+    _lasers_need_on = True  # not switched on yet, or switched off for safety
+
+    def _ttl_low(self):
+        """All laser TTLs low. If that cannot be confirmed the lasers are switched
+        off (they would emit on a TTL left high) until the next scan."""
+        if self.devs.daq.digital_lines_low():
+            return True
+        try:
+            self.devs.laser.laser_off("all")
+            self._lasers_need_on = True
+            self.logg.error("Laser TTL lines not confirmed low: all lasers switched OFF")
+        except Exception as e:
+            self.logg.error(f"Laser TTL lines not confirmed low and the lasers did not switch off: {e} - "
+                            f"block the beam")
+        return False
+
     def lasers_standby(self, initial=False):
         """Every laser in digital modulation at its panel power (on; light only
-        from the scan TTLs). At start-up the lasers are also switched on."""
+        from the scan TTLs), with the TTL lines low first. Switches the lasers on
+        at start-up (and after a safety switch-off)."""
+        if not self.devs.daq.busy() and not self._ttl_low():
+            return
         pws = self.ctrl_panel.get_cobolt_laser_power("all")
         names = self._laser_names()
         try:
             self.devs.laser.set_modulation_mode(names, [pws[self.LASER_NAMES.index(n)] for n in names])
-            if initial:
+            if initial or self._lasers_need_on:
                 self.devs.laser.laser_on("all")
+                self._lasers_need_on = False
         except Exception as e:
             self.logg.error(f"Cobolt Laser Error: {e}")
         if initial:
@@ -495,6 +515,8 @@ class CommandExecutor(QObject):
     def set_laser(self, laser: list, sw: bool, pw: float):
         """ON button: constant power. OFF button: back to digital modulation
         (the laser stays on)."""
+        if not sw and not self.devs.daq.busy() and not self._ttl_low():
+            return  # the lasers were switched off
         try:
             if sw:
                 self.devs.laser.set_constant_power(laser, [pw] * len(laser))
@@ -513,9 +535,11 @@ class CommandExecutor(QObject):
         self.sig_release_laser_buttons.emit()
 
     def lasers_off(self):
-        """After a scan: nothing to switch - the lasers stay on in digital
-        modulation and the scan TTLs have ended. Lasers are switched off only
-        when the program closes."""
+        """After a scan: no light. The lasers stay on in digital modulation, so
+        their TTL lines must be low: a stopped scan leaves them at their last
+        value. (Lasers are switched off only when the program closes, or here if
+        the lines cannot be set low.)"""
+        self._ttl_low()
 
     @pyqtSlot(int)
     def update_daq_sample_rate(self, sr: int):
@@ -659,20 +683,26 @@ class CommandExecutor(QObject):
             self.stop_video()
             return
 
+    def _stop_psr_worker(self):
+        worker = getattr(self.viewer, "psr_worker", None)
+        self.viewer.psr_worker = None
+        if worker is not None:
+            worker.stop()
+
     def stop_video(self):
-        try:
-            if getattr(self.viewer, "psr_worker", None) is not None:
-                self.viewer.psr_worker.stop()
-                self.viewer.psr_worker = None
-            self.devs.daq.stop_photon_count()
-            self.devs.daq.stop_pmt_read()
-            self.devs.daq.stop_triggers()
-            self.lasers_off()
-            self.reset_galvo_positions()
-            self.reset_piezo_positions()
+        """Every step runs even if an earlier one fails, so the scan always ends
+        with its outputs released and the laser TTLs low."""
+        daq = self.devs.daq
+        ok = True
+        for step in (self._stop_psr_worker, daq.stop_photon_count, daq.stop_pmt_read, daq.stop_triggers,
+                     self.lasers_off, self.reset_galvo_positions, self.reset_piezo_positions):
+            try:
+                step()
+            except Exception as e:
+                ok = False
+                self.logg.error(f"Error stopping imaging video ({getattr(step, '__name__', step)}): {e}")
+        if ok:
             self.logg.info(r"Live Video Stopped")
-        except Exception as e:
-            self.logg.error(f"Error stopping imaging video: {e}")
 
     def _cleanup_psr_worker(self):
         """Properly cleanup psr worker"""
