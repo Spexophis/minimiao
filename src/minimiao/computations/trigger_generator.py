@@ -47,6 +47,7 @@ class TriggerSequence:
         self.galvo_pos = [galvo_positions(_start, _stop, _step) for (_start, _stop, _step) in
                           zip(self.galvo_starts, self.galvo_stops, self.galvo_steps)]
         self.galvo_scan_pos = [dps.size for dps in self.galvo_pos]
+        self.galvo_lead_samples = 0  # ramp before the first 405 pulse, see start_with_ramp()
         # phase retarder
         self.phase_retards = np.array([[0., 0., 0., 0., 0., 0.], [0., 0., 0., 0., 0., 0.]])
         # self.phase_retards = np.array([[1.8, 0.99, 0.73, 0.59, 0.52, 0.47], [1.8, 0.99, 0.73, 0.59, 0.52, 0.47]])
@@ -208,6 +209,19 @@ class TriggerSequence:
             self.slm_delay_samples = round(self.slm_delay_time * self.sample_rate)
 
     def generate_digital_triggers(self, lasers, camera):
+        digital_triggers, digital_channels, analog_triggers, analog_channels = self._widefield_cycle()
+        digital_triggers, analog_triggers = self.start_with_ramp(digital_triggers, analog_triggers)
+        return digital_triggers, digital_channels, analog_triggers, analog_channels
+
+    def start_with_ramp(self, *sequences):
+        """
+        Start the sequences with the galvo ramp instead of the 405 pulse, so that the first scan has its ramp too:
+        everything moves later by the ramp time, and the idle end of the sequence, where the ramp was, comes first.
+        The length and the timing between the signals do not change. Without a galvo scan nothing moves.
+        """
+        return [None if seq is None else np.roll(seq, self.galvo_lead_samples, axis=-1) for seq in sequences]
+
+    def _widefield_cycle(self):
         digital_channels = [0, 2, 3, 4]  # 405, SLM, Revealer (line4), Hamamatsu (line5)
         act_samples = self.digital_ends[0] - self.digital_starts[0]
         self.cycle_samples = act_samples + self.interval_samples + self.slm_total_samples + max(self.transfer_samples, self.standby_samples)
@@ -222,7 +236,7 @@ class TriggerSequence:
         return digital_triggers, digital_channels, analog_triggers, analog_channels
 
     def generate_widefield_scan(self, n):
-        digital_triggers, digital_channels, galvo_triggers, galvo_channels = self.generate_digital_triggers(0, 0)
+        digital_triggers, digital_channels, galvo_triggers, galvo_channels = self._widefield_cycle()
         nz = self.piezo_scan_pos[2]
         cycle = digital_triggers.shape[1]
         exposure_start = int(np.flatnonzero(digital_triggers[1])[0])
@@ -237,6 +251,8 @@ class TriggerSequence:
         piezo_triggers = np.repeat(self.piezo_scan_positions[2], plane_samples)
         piezo_triggers = shift_array(piezo_triggers, dead_after + pad, fill=piezo_triggers[0], direction="backward")
         piezo_channels = [2]
+        digital_triggers, galvo_triggers, piezo_triggers = self.start_with_ramp(digital_triggers, galvo_triggers,
+                                                                                piezo_triggers)
         return digital_triggers, digital_channels, galvo_triggers, galvo_channels, piezo_triggers, piezo_channels, nz
 
     def add_polarization_rotation(self, digital_triggers, nang):
@@ -280,6 +296,7 @@ class TriggerSequence:
             digital_triggers, analog_triggers, analog_channels = self.add_polarization_rotation(digital_triggers, nang)
         else:
             analog_triggers, analog_channels = self.generate_galvo_triggers(digital_triggers[0])
+        digital_triggers, analog_triggers = self.start_with_ramp(digital_triggers, analog_triggers)
         return digital_triggers, digital_channels, analog_triggers, analog_channels
 
     def generate_sim_scan(self, nang=3 , nph=6, rot=True):
@@ -343,6 +360,7 @@ class TriggerSequence:
             digital_triggers, analog_triggers, analog_channels = self.add_polarization_rotation(digital_triggers, nang)
         else:
             analog_triggers, analog_channels = self.generate_galvo_triggers(digital_triggers[0])
+        digital_triggers, analog_triggers = self.start_with_ramp(digital_triggers, analog_triggers)
         return digital_triggers, digital_channels, analog_triggers, analog_channels
 
     def generate_galvo_scan(self, laser_ttl):
@@ -352,10 +370,12 @@ class TriggerSequence:
         on_starts = np.flatnonzero(edges == 1)
         on_ends = np.flatnonzero(edges == -1)
         if on_starts.size == 0:
+            self.galvo_lead_samples = 0
             return None
         period = int(np.diff(on_starts, append=on_starts[0] + n).min())
         scan, ramp_samples = self.galvo.build_scan(self.sample_rate, self.galvo_starts, self.galvo_ranges,
                                                    int(on_ends[0] - on_starts[0]), period)
+        self.galvo_lead_samples = ramp_samples
         galvo_sequences = np.repeat(scan[:, :1], n, axis=1)
         for i0 in on_starts:
             galvo_sequences[:, (np.arange(scan.shape[1]) + i0 - ramp_samples) % n] = scan

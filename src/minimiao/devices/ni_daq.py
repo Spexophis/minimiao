@@ -396,6 +396,14 @@ class NIDAQ:
         """
         if indices is None:
             indices = [0, 1]
+        # go to the first values now, while the lasers are off: the mirror then rests where its first ramp starts
+        try:
+            self._close_task("analog_dev1")  # a task that still holds the outputs would block this
+            first = np.atleast_2d(analog_sequences)[:, 0]
+            if len(first) == len(indices):
+                self.set_galvo_position([float(v) for v in first], indices)
+        except Exception as e:
+            self.logg.error(f"Error moving the Dev1 analog outputs to the start of the sequence: {e}")
         self._write_analog_task("analog_dev1", self.analog_channels_dev1, indices, analog_sequences,
                                 clock_source=self.clock_counter_terminals[0], v_range=(-10.0, 10.0))
 
