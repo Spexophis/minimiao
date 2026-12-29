@@ -241,15 +241,16 @@ class TriggerSequence:
             self.slm_delay_samples = round(self.slm_delay_time * self.sample_rate)
 
     def generate_digital_triggers(self, lasers, camera):
-        digital_channels = [0, 2, 3]
+        digital_channels = [0, 2, 3, 4]  # 405, SLM, Revealer (line4), Hamamatsu (line5)
         act_samples = self.digital_ends[0] - self.digital_starts[0]
         self.cycle_samples = act_samples + self.interval_samples + self.slm_total_samples + max(self.transfer_samples, self.standby_samples)
         self.cycle_time = self.cycle_samples / self.sample_rate
-        digital_triggers = np.zeros((3, self.cycle_samples), dtype=np.uint8)
+        digital_triggers = np.zeros((4, self.cycle_samples), dtype=np.uint8)
         if act_samples > 0:
             digital_triggers[0, :act_samples] = 1
         digital_triggers[1, act_samples + self.interval_samples:act_samples + self.interval_samples + self.trigger_pulse_samples] = 1
         digital_triggers[2, act_samples + self.interval_samples:act_samples + self.interval_samples + self.trigger_pulse_samples] = 1
+        digital_triggers[3] = digital_triggers[2]
         analog_triggers, analog_channels = self.generate_galvo_triggers(digital_triggers[0])
         return digital_triggers, digital_channels, analog_triggers, analog_channels
 
@@ -301,13 +302,14 @@ class TriggerSequence:
         act_samples = self.digital_ends[0] - self.digital_starts[0]
         self.cycle_samples = act_samples + self.interval_samples + self.slm_total_samples + max(self.transfer_samples, self.standby_samples)
         self.cycle_time = self.cycle_samples / self.sample_rate
-        digital_triggers = np.zeros((3, self.cycle_samples), dtype=np.uint8)
+        digital_triggers = np.zeros((4, self.cycle_samples), dtype=np.uint8)
         if act_samples > 0:
             digital_triggers[0, :act_samples] = 1
         digital_triggers[1, act_samples + self.interval_samples:act_samples + self.interval_samples + self.trigger_pulse_samples] = 1
         digital_triggers[2, act_samples + self.interval_samples:act_samples + self.interval_samples + self.trigger_pulse_samples] = 1
+        digital_triggers[3] = digital_triggers[2]
         digital_triggers = np.tile(digital_triggers, (1, nph))
-        digital_channels = [0, 2, 3]
+        digital_channels = [0, 2, 3, 4]  # 405, SLM, Revealer (line4), Hamamatsu (line5)
         if rot:
             digital_triggers, analog_triggers, analog_channels = self.add_polarization_rotation(digital_triggers, nang)
         else:
@@ -362,14 +364,15 @@ class TriggerSequence:
         act_samples = self.digital_ends[0] - self.digital_starts[0]
         self.cycle_samples = act_samples + self.slm_sw_total_samples + self.interval_samples + self.slm_total_samples + max(self.transfer_samples, self.standby_samples)
         self.cycle_time = self.cycle_samples / self.sample_rate
-        digital_triggers = np.zeros((3, self.cycle_samples), dtype=np.uint8)
+        digital_triggers = np.zeros((4, self.cycle_samples), dtype=np.uint8)
         if act_samples > 0:
             digital_triggers[0, :act_samples] = 1
         digital_triggers[1, act_samples:act_samples + self.trigger_pulse_samples] = 1
         digital_triggers[1, act_samples + self.slm_sw_total_samples + self.interval_samples:act_samples + self.slm_sw_total_samples + self.interval_samples + self.trigger_pulse_samples] = 1
         digital_triggers[2, act_samples + self.slm_sw_total_samples + self.interval_samples + self.slm_start_samples:act_samples + self.slm_sw_total_samples + self.interval_samples + self.slm_start_samples + self.trigger_pulse_samples] = 1
+        digital_triggers[3] = digital_triggers[2]
         digital_triggers = np.tile(digital_triggers, (1, nph))
-        digital_channels = [0, 2, 3]
+        digital_channels = [0, 2, 3, 4]  # 405, SLM, Revealer (line4), Hamamatsu (line5)
         if rot:
             digital_triggers, analog_triggers, analog_channels = self.add_polarization_rotation(digital_triggers, nang)
         else:
