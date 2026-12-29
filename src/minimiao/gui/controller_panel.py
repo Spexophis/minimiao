@@ -31,7 +31,7 @@ class ControlPanel(QWidget):
     Signal_piezo_move = pyqtSignal(str, float, float, float)
     Signal_galvo_positions = pyqtSignal(float, float)
     Signal_set_laser = pyqtSignal(list, bool, float)
-    Signal_phase_retard = pyqtSignal(float)
+    Signal_phase_retard = pyqtSignal(float, float)
     Signal_daq_update = pyqtSignal(int)
     Signal_daq_reset = pyqtSignal()
     Signal_plot_trigger = pyqtSignal()
@@ -120,9 +120,9 @@ class ControlPanel(QWidget):
         self.QSpinBox_scmos_gain = cw.SpinBoxWidget(0, 300, 1, 0)
         self.QDoubleSpinBox_scmos_t_clean = cw.DoubleSpinBoxWidget(0, 10, 0.001, 5, 0.009)
         self.QDoubleSpinBox_scmos_t_exposure = cw.DoubleSpinBoxWidget(0, 10, 0.001, 5, 0.001)
-        self.QDoubleSpinBox_scmos_t_standby = cw.DoubleSpinBoxWidget(0, 10, 0.001, 5, 0.002)
+        self.QDoubleSpinBox_scmos_t_standby = cw.DoubleSpinBoxWidget(0, 10, 0.001, 5, 0.050)
 
-        scmos_scroll_layout.addRow(cw.LabelWidget(str('DPC Camera')))
+        scmos_scroll_layout.addRow(cw.LabelWidget(str('Hamamatsu (Red)')))
         scmos_scroll_layout.addRow(cw.FrameWidget())
         scmos_scroll_layout.addRow(cw.LabelWidget(str('X')), self.QSpinBox_scmos_coordinate_x)
         scmos_scroll_layout.addRow(cw.LabelWidget(str('Y')), self.QSpinBox_scmos_coordinate_y)
@@ -142,9 +142,9 @@ class ControlPanel(QWidget):
         self.QSpinBox_cmos_gain = cw.SpinBoxWidget(0, 300, 1, 0)
         self.QDoubleSpinBox_cmos_t_clean = cw.DoubleSpinBoxWidget(0, 10, 0.001, 5, 0.009)
         self.QDoubleSpinBox_cmos_t_exposure = cw.DoubleSpinBoxWidget(0, 10, 0.001, 5, 0.001)
-        self.QDoubleSpinBox_cmos_t_standby = cw.DoubleSpinBoxWidget(0, 10, 0.001, 5, 0.050)
+        self.QDoubleSpinBox_cmos_t_standby = cw.DoubleSpinBoxWidget(0, 10, 0.001, 5, 0.002)
 
-        cmos_scroll_layout.addRow(cw.LabelWidget(str('Hamamatsu (Red)')))
+        cmos_scroll_layout.addRow(cw.LabelWidget(str('DPC Camera')))
         cmos_scroll_layout.addRow(cw.FrameWidget())
         cmos_scroll_layout.addRow(cw.LabelWidget(str('X')), self.QSpinBox_cmos_coordinate_x)
         cmos_scroll_layout.addRow(cw.LabelWidget(str('Y')), self.QSpinBox_cmos_coordinate_y)
@@ -371,7 +371,9 @@ class ControlPanel(QWidget):
         self.QSpinBox_sim_angles = cw.SpinBoxWidget(1, 999, 1, 1)
         self.QSpinBox_sim_phases = cw.SpinBoxWidget(1, 999, 1, 1)
         self.QRadioButton_pol_rotation = cw.RadioButtonWidget('Polar Rotation')
-        self.QDoubleSpinBox_phase_retard = cw.DoubleSpinBoxWidget(0.0, 5.0, 0.1, 3, 1.8)
+        self.QDoubleSpinBox_phase_retard_1 = cw.DoubleSpinBoxWidget(0.0, 5.0, 0.1, 3, 1.8)
+        self.QDoubleSpinBox_phase_retard_2 = cw.DoubleSpinBoxWidget(0.0, 5.0, 0.1, 3, 1.8)
+        
         self.QPushButton_phase_retard = cw.PushButtonWidget("Retard")
 
         slm_scroll_layout.addWidget(cw.LabelWidget(str('SLM')), 0, 0, 1, 1)
@@ -382,8 +384,9 @@ class ControlPanel(QWidget):
         slm_scroll_layout.addWidget(self.QSpinBox_sim_phases, 1, 2, 1, 1)
         slm_scroll_layout.addWidget(self.QRadioButton_pol_rotation, 1, 3, 1, 1)
         slm_scroll_layout.addWidget(cw.LabelWidget(str('Phase Retarder')), 0, 4, 1, 1)
-        slm_scroll_layout.addWidget(self.QDoubleSpinBox_phase_retard, 1, 4, 1, 1)
-        slm_scroll_layout.addWidget(self.QPushButton_phase_retard, 1, 5, 1, 1)
+        slm_scroll_layout.addWidget(self.QDoubleSpinBox_phase_retard_1, 1, 4, 1, 1)
+        slm_scroll_layout.addWidget(self.QDoubleSpinBox_phase_retard_2, 1, 5, 1, 1)
+        slm_scroll_layout.addWidget(self.QPushButton_phase_retard, 1, 6, 1, 1)
 
         group_layout = QHBoxLayout(group)
         group_layout.addWidget(slm_scroll_area)
@@ -712,8 +715,9 @@ class ControlPanel(QWidget):
 
     @pyqtSlot()
     def set_phaser_retard(self):
-        v = self.QDoubleSpinBox_phase_retard.value()
-        self.Signal_phase_retard.emit(v)
+        v1 = self.QDoubleSpinBox_phase_retard_1.value()
+        v2 = self.QDoubleSpinBox_phase_retard_2.value()
+        self.Signal_phase_retard.emit(v1, v2)
 
     @pyqtSlot(int)
     def update_daq(self, sample_rate: int):

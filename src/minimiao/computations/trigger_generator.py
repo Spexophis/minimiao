@@ -55,9 +55,9 @@ class TriggerSequence:
                           zip(self.galvo_starts, self.galvo_stops, self.galvo_steps)]
         self.galvo_scan_pos = [dps.size for dps in self.galvo_pos]
         # phase retarder
-        # self.phase_retards = np.array([1.8, 0.99, 0.73, 0.59, 0.52, 0.47])
-        self.phase_retards = np.array([0., 0., 0., 0., 0., 0.])
-        self.phase_settle_time = 0.00  # ~40 ms
+        self.phase_retards = np.array([[0., 0., 0., 0., 0., 0.], [0., 0., 0., 0., 0., 0.]])
+        # self.phase_retards = np.array([[1.8, 0.99, 0.73, 0.59, 0.52, 0.47], [1.8, 0.99, 0.73, 0.59, 0.52, 0.47]])
+        self.phase_settle_time = 0.032  # ~32 ms
         self.phase_settle_samples = round(self.phase_settle_time * self.sample_rate)
         # TTL
         self.trigger_pulse_width = 0.00010  # s
@@ -272,11 +272,11 @@ class TriggerSequence:
                 angs = [0, 1, 2, 3, 4, 5]
             else:
                 angs = [0] * nang
-            ang = self.phase_retards[angs]
+            ang = self.phase_retards[:, angs]
             offset_samples = max(0, self.phase_settle_samples - self.standby_samples)
             digital_triggers = np.pad(digital_triggers, ((0, 0), (0, offset_samples)), mode='edge')
             galvo_triggers = np.pad(galvo_triggers, ((0, 0), (0, offset_samples)), mode='edge')
-            analog_triggers = np.repeat(ang, digital_triggers.shape[1])
+            analog_triggers = np.repeat(ang, digital_triggers.shape[1], axis=1)
             analog_triggers = shift_array(analog_triggers, self.phase_settle_samples, fill=analog_triggers[0], direction="backward")
             digital_triggers = np.tile(digital_triggers, (1, nang))
             galvo_triggers = np.tile(galvo_triggers, (1, nang))
@@ -352,11 +352,11 @@ class TriggerSequence:
                 angs = [0, 1, 2, 3, 4, 5]
             else:
                 angs = [0] * nang
-            ang = self.phase_retards[angs]
+            ang = self.phase_retards[:, angs]
             offset_samples = max(0, self.phase_settle_samples - self.standby_samples)
             digital_triggers = np.pad(digital_triggers, ((0, 0), (0, offset_samples)), mode='edge')
             galvo_triggers = np.pad(galvo_triggers, ((0, 0), (0, offset_samples)), mode='edge')
-            analog_triggers = np.repeat(ang, digital_triggers.shape[1])
+            analog_triggers = np.repeat(ang, digital_triggers.shape[1], axis=1)
             analog_triggers = shift_array(analog_triggers, self.phase_settle_samples, fill=analog_triggers[0], direction="backward")
             digital_triggers = np.tile(digital_triggers, (1, nang))
             galvo_triggers = np.tile(galvo_triggers, (1, nang))

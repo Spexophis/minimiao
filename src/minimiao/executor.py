@@ -127,13 +127,17 @@ class CommandExecutor(QObject):
         except Exception as e:
             self.logg.error(f"Initial setup Error: {e}")
         try:
-            # self.devs.retard.set_fast_switching(0, False)
-            # self.devs.retard.set_output_mode(0, "v1")
-            # time.sleep(0.2)
-            # self.devs.retard.set_analog_in(0, True)
-            # time.sleep(0.2)
-            # self.devs.retard.set_output(0, True)
-            # time.sleep(0.2)
+            self.devs.retard.set_fast_switching(0, False)
+            self.devs.retard.set_fast_switching(1, False)
+            self.devs.retard.set_output_mode(0, "v1")
+            self.devs.retard.set_output_mode(1, "v1")
+            time.sleep(0.2)
+            self.devs.retard.set_analog_in(0, True)
+            self.devs.retard.set_analog_in(1, True)
+            time.sleep(0.2)
+            self.devs.retard.set_output(0, True)
+            self.devs.retard.set_output(1, True)
+            time.sleep(0.2)
             self.devs.daq.set_retarder_phase([0., 0.])
         except Exception as e:
             self.logg.error(f"Initial setup Error: {e}")
@@ -357,9 +361,9 @@ class CommandExecutor(QObject):
         except Exception as e:
             self.logg.error(f"Cobolt Laser Error: {e}")
 
-    @pyqtSlot(float)
-    def set_retard_phase(self, v: float):
-        self.devs.daq.set_retarder_phase([v], [2])
+    @pyqtSlot(float, float)
+    def set_retard_phase(self, v1: float, v2: float):
+        self.devs.daq.set_retarder_phase([v1, v2], [2, 3])
 
     def select_cameras(self, channels):
         """Set the cameras the next run uses; the first channel is the one single-camera tasks work with."""
