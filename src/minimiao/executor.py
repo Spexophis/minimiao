@@ -937,6 +937,8 @@ class CommandExecutor(QObject):
 
     def prepare_task(self, single=True):
         self.select_cameras(self.ctrl_panel.get_imaging_cameras()[:1])  # tasks evaluate one camera
+        ipr.set_wl(self.ctrl_panel.get_emission_wavelength(self.img_channel))
+        self.logg.info(f"Task camera: {self.img_channel}, emission {ipr.wl} um")
         self.update_trigger_parameters()
         self.lasers = self.ctrl_panel.get_lasers()
         self.set_lasers(self.lasers)
@@ -1288,11 +1290,11 @@ class CommandExecutor(QObject):
                 mts = self.image_assessment(mf, images)
                 std = np.std(mts)
                 fn = new_folder + r"\original.tiff"
-                tf.imwrite(str(fn), np.asarray(images, dtype=np.float16))
+                tf.imwrite(str(fn), np.asarray(images))
             else:
                 temp = self.trigger_and_capture()
                 fn = new_folder + r"\original.tiff"
-                tf.imwrite(str(fn), temp.astype(np.float16))
+                tf.imwrite(str(fn), temp)
             for mode in range(mode_start, mode_stop + 1):
                 self.vw.dialog_text.setText(f"Zernike mode #{mode}")
                 labels = ["zm%0.2d_amp%.4f" % (mode, amp) for amp in amprange]
@@ -1324,12 +1326,12 @@ class CommandExecutor(QObject):
                 fn = os.path.join(str(new_folder), f"zernike mode #{mode}.tiff")
                 with tf.TiffWriter(fn) as tif:
                     for img, label in zip(images, labels):
-                        tif.write(img.astype(np.float16), description=label)
+                        tif.write(img, description=label)
             self.devs.dfm.set_dpp(cmd)
             time.sleep(0.04)
             temp = self.trigger_and_capture()
             fn = new_folder + r"\final.tiff"
-            tf.imwrite(str(fn), temp.astype(np.float16))
+            tf.imwrite(str(fn), temp)
             self.devs.dfm.dpp_cmd.append(cmd)
             self.ao_panel.update_cmd_index()
             i = int(self.ao_panel.get_cmd_index())

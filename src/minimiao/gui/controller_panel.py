@@ -96,6 +96,7 @@ class ControlPanel(QWidget):
         self.QDoubleSpinBox_emccd_t_interval = cw.DoubleSpinBoxWidget(0, 10, 0.001, 5, 0.04)
         self.QDoubleSpinBox_emccd_t_transfer = cw.DoubleSpinBoxWidget(0, 10, 0.001, 5, 0.008)
         self.QLCDNumber_emccd_frame_rate = cw.LCDNumberWidget(25, 4)
+        self.QSpinBox_emccd_emission = cw.SpinBoxWidget(400, 900, 1, 505)
 
         emccd_scroll_layout.addRow(cw.LabelWidget(str('Revealer (Green)')))
         emccd_scroll_layout.addRow(cw.FrameWidget())
@@ -111,6 +112,7 @@ class ControlPanel(QWidget):
         emccd_scroll_layout.addRow(cw.LabelWidget(str('Interval / s')), self.QDoubleSpinBox_emccd_t_interval)
         emccd_scroll_layout.addRow(cw.LabelWidget(str('Transfer / s')), self.QDoubleSpinBox_emccd_t_transfer)
         emccd_scroll_layout.addRow(cw.LabelWidget(str('FPS')), self.QLCDNumber_emccd_frame_rate)
+        emccd_scroll_layout.addRow(cw.LabelWidget(str('Emission / nm')), self.QSpinBox_emccd_emission)
 
         self.QSpinBox_scmos_coordinate_x = cw.SpinBoxWidget(0, 2048, 1, 0)
         self.QSpinBox_scmos_coordinate_y = cw.SpinBoxWidget(0, 2048, 1, 0)
@@ -121,6 +123,7 @@ class ControlPanel(QWidget):
         self.QDoubleSpinBox_scmos_t_clean = cw.DoubleSpinBoxWidget(0, 10, 0.001, 5, 0.009)
         self.QDoubleSpinBox_scmos_t_exposure = cw.DoubleSpinBoxWidget(0, 10, 0.001, 5, 0.001)
         self.QDoubleSpinBox_scmos_t_standby = cw.DoubleSpinBoxWidget(0, 10, 0.001, 5, 0.050)
+        self.QSpinBox_scmos_emission = cw.SpinBoxWidget(400, 900, 1, 600)
 
         scmos_scroll_layout.addRow(cw.LabelWidget(str('Hamamatsu (Red)')))
         scmos_scroll_layout.addRow(cw.FrameWidget())
@@ -133,6 +136,7 @@ class ControlPanel(QWidget):
         scmos_scroll_layout.addRow(cw.LabelWidget(str('Clean / s')), self.QDoubleSpinBox_scmos_t_clean)
         scmos_scroll_layout.addRow(cw.LabelWidget(str('Exposure / s')), self.QDoubleSpinBox_scmos_t_exposure)
         scmos_scroll_layout.addRow(cw.LabelWidget(str('Standby / s')), self.QDoubleSpinBox_scmos_t_standby)
+        scmos_scroll_layout.addRow(cw.LabelWidget(str('Emission / nm')), self.QSpinBox_scmos_emission)
 
         self.QSpinBox_cmos_coordinate_x = cw.SpinBoxWidget(0, 2048, 1, 0)
         self.QSpinBox_cmos_coordinate_y = cw.SpinBoxWidget(0, 2048, 1, 0)
@@ -546,6 +550,11 @@ class ControlPanel(QWidget):
 
     def get_cmos_exposure(self):
         return self.QDoubleSpinBox_cmos_t_exposure.value(), self.QDoubleSpinBox_cmos_t_standby.value()
+
+    def get_emission_wavelength(self, channel):
+        """Emission wavelength in um of the "green" (Revealer) or "red" (Hamamatsu) camera."""
+        boxes = {"green": self.QSpinBox_emccd_emission, "red": self.QSpinBox_scmos_emission}
+        return boxes[channel].value() / 1000
 
     def get_imaging_cameras(self):
         """Channels of the cameras to run: ["green"], ["red"], ["green", "red"]; [] if none is loaded."""
