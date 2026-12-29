@@ -271,6 +271,32 @@ class TriggerSequence:
         piezo_channels = [2]
         return digital_triggers, digital_channels, galvo_triggers, galvo_channels, piezo_triggers, piezo_channels, nz
 
+    def add_polarization_rotation(self, digital_triggers, nang):
+        """
+        Repeat the triggers of one angle for every angle, with the voltages of both phase retarders (Dev1 AO 2, 3).
+        The voltages change phase_settle_time before the next angle starts, and end on those of the first angle.
+        """
+        galvo_triggers, _ = self.generate_galvo_triggers(digital_triggers[0])
+        if nang == 2:
+            angs = [0, 3]
+        elif nang == 3:
+            angs = [0, 2, 4]
+        elif nang == 6:
+            angs = [0, 1, 2, 3, 4, 5]
+        else:
+            angs = [0] * nang
+        offset_samples = max(0, self.phase_settle_samples - self.standby_samples)
+        digital_triggers = np.pad(digital_triggers, ((0, 0), (0, offset_samples)), mode='edge')
+        retard_triggers = np.repeat(self.phase_retards[:, angs], digital_triggers.shape[1], axis=1)
+        retard_triggers = np.stack([shift_array(row, self.phase_settle_samples, fill=row[0], direction="backward")
+                                    for row in retard_triggers])
+        digital_triggers = np.tile(digital_triggers, (1, nang))
+        if galvo_triggers is None:  # no 405 pulse, the galvo does not scan
+            return digital_triggers, retard_triggers, [2, 3]
+        galvo_triggers = np.pad(galvo_triggers, ((0, 0), (0, offset_samples)), mode='edge')
+        galvo_triggers = np.tile(galvo_triggers, (1, nang))
+        return digital_triggers, np.vstack((galvo_triggers, retard_triggers)), [0, 1, 2, 3]
+
     def generate_sim_triggers(self, nang=3 , nph=6, rot=True):
         act_samples = self.digital_ends[0] - self.digital_starts[0]
         self.cycle_samples = act_samples + self.interval_samples + self.slm_total_samples + max(self.transfer_samples, self.standby_samples)
@@ -283,25 +309,7 @@ class TriggerSequence:
         digital_triggers = np.tile(digital_triggers, (1, nph))
         digital_channels = [0, 2, 3]
         if rot:
-            galvo_triggers, galvo_channels = self.generate_galvo_triggers(digital_triggers[0])
-            if nang == 2:
-                angs = [0, 3]
-            elif nang == 3:
-                angs = [0, 2, 4]
-            elif nang == 6:
-                angs = [0, 1, 2, 3, 4, 5]
-            else:
-                angs = [0] * nang
-            ang = self.phase_retards[:, angs]
-            offset_samples = max(0, self.phase_settle_samples - self.standby_samples)
-            digital_triggers = np.pad(digital_triggers, ((0, 0), (0, offset_samples)), mode='edge')
-            galvo_triggers = np.pad(galvo_triggers, ((0, 0), (0, offset_samples)), mode='edge')
-            analog_triggers = np.repeat(ang, digital_triggers.shape[1], axis=1)
-            analog_triggers = shift_array(analog_triggers, self.phase_settle_samples, fill=analog_triggers[0], direction="backward")
-            digital_triggers = np.tile(digital_triggers, (1, nang))
-            galvo_triggers = np.tile(galvo_triggers, (1, nang))
-            analog_triggers = np.vstack((galvo_triggers, analog_triggers))
-            analog_channels = [0, 1, 2]
+            digital_triggers, analog_triggers, analog_channels = self.add_polarization_rotation(digital_triggers, nang)
         else:
             analog_triggers, analog_channels = self.generate_galvo_triggers(digital_triggers[0])
         return digital_triggers, digital_channels, analog_triggers, analog_channels
@@ -363,25 +371,7 @@ class TriggerSequence:
         digital_triggers = np.tile(digital_triggers, (1, nph))
         digital_channels = [0, 2, 3]
         if rot:
-            galvo_triggers, galvo_channels = self.generate_galvo_triggers(digital_triggers[0])
-            if nang == 2:
-                angs = [0, 3]
-            elif nang == 3:
-                angs = [0, 2, 4]
-            elif nang == 6:
-                angs = [0, 1, 2, 3, 4, 5]
-            else:
-                angs = [0] * nang
-            ang = self.phase_retards[:, angs]
-            offset_samples = max(0, self.phase_settle_samples - self.standby_samples)
-            digital_triggers = np.pad(digital_triggers, ((0, 0), (0, offset_samples)), mode='edge')
-            galvo_triggers = np.pad(galvo_triggers, ((0, 0), (0, offset_samples)), mode='edge')
-            analog_triggers = np.repeat(ang, digital_triggers.shape[1], axis=1)
-            analog_triggers = shift_array(analog_triggers, self.phase_settle_samples, fill=analog_triggers[0], direction="backward")
-            digital_triggers = np.tile(digital_triggers, (1, nang))
-            galvo_triggers = np.tile(galvo_triggers, (1, nang))
-            analog_triggers = np.vstack((galvo_triggers, analog_triggers))
-            analog_channels = [0, 1, 2]
+            digital_triggers, analog_triggers, analog_channels = self.add_polarization_rotation(digital_triggers, nang)
         else:
             analog_triggers, analog_channels = self.generate_galvo_triggers(digital_triggers[0])
         return digital_triggers, digital_channels, analog_triggers, analog_channels

@@ -61,10 +61,10 @@ class DeviceManager:
             self.piezo = driver("mcl_piezo").MCLNanoDrive(logg=self.logg)
         except Exception as e:
             self.logg.error(f"{e}")
-        # try:
-        #     self.retard = lcc25d_retarder.LCC25DRetarder(logg=self.logg)
-        # except Exception as e:
-        #     self.logg.error(f"{e}")
+        try:
+            self.retard = driver("lcc25d_retarder").LCC25DRetarder(logg=self.logg)
+        except Exception as e:
+            self.logg.error(f"{e}")
         try:
             self.led = driver("neopixel_ring").NeoPixel(logg=self.logg)
         except Exception as e:
@@ -109,10 +109,10 @@ class DeviceManager:
             self.piezo.close()
         except Exception as e:
             self.logg.error(f"{e}")
-        # try:
-        #     self.retard.close()
-        # except Exception as e:
-        #     self.logg.error(f"{e}")
+        try:
+            self.retard.close()
+        except Exception as e:
+            self.logg.error(f"{e}")
         try:
             del self.gvs
         except Exception as e:

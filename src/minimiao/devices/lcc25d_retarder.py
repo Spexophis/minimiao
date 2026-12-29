@@ -112,9 +112,10 @@ class LCC25DRetarder:
             raise ValueError(f"{name} {value} is outside {lo} .. {hi}")
 
     def close(self):
-        """Close the connection. The outputs are left as they are; use set_output(ch, False) before if wanted."""
+        """Close the connection. Both outputs are switched off."""
         try:
-            self.set_output(0, False)  # channel 1 output off (add channel 1 if you use it)
+            self.set_output(0, False)
+            self.set_output(1, False)
             # self.set_heating(0, False)  # only if you ever turned heating on; not needed for your LCC1613-A
             if self.hdl >= 0:
                 self._lcc.close()
