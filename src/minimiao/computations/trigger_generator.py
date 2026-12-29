@@ -39,12 +39,6 @@ class TriggerSequence:
                                      zip(self.piezo_starts, self.piezo_steps, self.piezo_scan_pos)]
         self.piezo_scan_dlt = 0.25  # s
         # galvo scanner
-        self.galvo_ramp_time = 300  # ~300 us
-        self.galvo_ramp_time_samples = round(self.galvo_ramp_time * 1e-6 * self.sample_rate)
-        self.galvo_step_response = 400  # ~325 us
-        self.galvo_step_response_samples = round(self.galvo_step_response * 1e-6 * self.sample_rate)
-        self.galvo_return_time = 300  # ~500 us
-        self.galvo_return_samples = round(self.galvo_return_time * 1e-6 * self.sample_rate)
         self.galvo_origins = [0.0, -0.1]  # V
         self.galvo_ranges = [0.1, 0.2]  # V
         self.galvo_starts = [o_ - r_ / 2 for (o_, r_) in zip(self.galvo_origins, self.galvo_ranges)]
@@ -121,7 +115,6 @@ class TriggerSequence:
                                       standby_time=self.standby_time, frame_rate=1 / self.frame_time,
                                       interval_time=self.interval_time, transfer_time=self.transfer_time)
         self.update_digital_parameters(self.digital_start_times, self.digital_end_times)
-        self.update_galvo_scan_parameters()  # after the digital times: the scan lasts as long as DO#0
 
     def update_piezo_scan_parameters(self, piezo_ranges=None, piezo_steps=None, piezo_positions=None,
                                      piezo_return_time=None, piezo_scan_dlt=None):
@@ -154,45 +147,19 @@ class TriggerSequence:
             self.logg.info("Piezo scanning parameters reverted to original values.")
             return
 
-    def update_galvo_scan_parameters(self, origins=None, ranges=None, steps=None, returns=None):
-        original_values = {"galvo_origins": self.galvo_origins, "galvo_ranges": self.galvo_ranges,
-                           "galvo_starts": self.galvo_starts, "galvo_stops": self.galvo_stops,
-                           "galvo_steps": self.galvo_steps, "galvo_pos": self.galvo_pos,
-                           "galvo_return_time": self.galvo_return_time, "galvo_step_response": self.galvo_step_response}
-        try:
-            if origins is not None:
-                self.galvo_origins = origins
-            if ranges is not None:
-                self.galvo_ranges = ranges
-            if steps is not None:
-                self.galvo_steps = steps
-            if returns is not None:
-                self.galvo_ramp_time, self.galvo_return_time, self.galvo_step_response = returns
-            self.galvo_starts = [o_ - r_ / 2 for (o_, r_) in zip(self.galvo_origins, self.galvo_ranges)]
-            self.galvo_stops = [o_ + r_ / 2 for (o_, r_) in zip(self.galvo_origins, self.galvo_ranges)]
-            self.galvo_pos = [galvo_positions(_start, _stop, _step) for (_start, _stop, _step) in
-                              zip(self.galvo_starts, self.galvo_stops, self.galvo_steps)]
-            self.galvo_scan_pos = [dps.size for dps in self.galvo_pos]
-            self.galvo_ramp_time_samples = round(self.galvo_ramp_time * 1e-6 * self.sample_rate)
-            self.galvo_step_response_samples = round(self.galvo_step_response * 1e-6 * self.sample_rate)
-            self.galvo_return_samples = round(self.galvo_return_time * 1e-6 * self.sample_rate)
-            act_samples = self.digital_ends[0] - self.digital_starts[0]
-            if act_samples > 0:
-                self.set_galvo_scan(act_samples)
-        except ValueError:
-            for attr, value in original_values.items():
-                setattr(self, attr, value)
-            self.logg.info("Galvo scanning parameters reverted to original values.")
-            return
-
-    def set_galvo_scan(self, scan_samples):
-        scan_samples = max(int(scan_samples), 1)
-        self.galvo.set_params(sample_rate_hz=self.sample_rate,
-                              start_s=self.galvo_starts,
-                              pixel_s=[r_ / scan_samples for r_ in self.galvo_ranges],
-                              pixels_lines=(scan_samples, 1),
-                              t_ramp_us=self.galvo_ramp_time, t_flyback_us=self.galvo_return_time,
-                              t_settle_us=self.galvo_step_response)
+    def update_galvo_scan_parameters(self, origins=None, ranges=None, steps=None):
+        """The times of the scan follow from the range and the DO#0 pulse, see generate_galvo_scan()."""
+        if origins is not None:
+            self.galvo_origins = origins
+        if ranges is not None:
+            self.galvo_ranges = ranges
+        if steps is not None:
+            self.galvo_steps = steps
+        self.galvo_starts = [o_ - r_ / 2 for (o_, r_) in zip(self.galvo_origins, self.galvo_ranges)]
+        self.galvo_stops = [o_ + r_ / 2 for (o_, r_) in zip(self.galvo_origins, self.galvo_ranges)]
+        self.galvo_pos = [galvo_positions(_start, _stop, _step) for (_start, _stop, _step) in
+                          zip(self.galvo_starts, self.galvo_stops, self.galvo_steps)]
+        self.galvo_scan_pos = [dps.size for dps in self.galvo_pos]
 
     def update_digital_parameters(self, digital_starts=None, digital_ends=None):
         if digital_starts is not None:
@@ -265,8 +232,8 @@ class TriggerSequence:
         plane_samples = digital_plane.shape[1]
         digital_triggers = np.tile(digital_plane, (1, nz))
         if galvo_triggers is not None:
-            galvo_plane = np.pad(np.tile(galvo_triggers, (1, n)), ((0, 0), (0, pad)), mode="edge")
-            galvo_triggers = np.tile(galvo_plane, (1, nz))
+            # from the padded plane, so that the ramp ends right where the next plane starts
+            galvo_triggers = np.tile(self.generate_galvo_scan(digital_plane[0]), (1, nz))
         piezo_triggers = np.repeat(self.piezo_scan_positions[2], plane_samples)
         piezo_triggers = shift_array(piezo_triggers, dead_after + pad, fill=piezo_triggers[0], direction="backward")
         piezo_channels = [2]
@@ -277,7 +244,6 @@ class TriggerSequence:
         Repeat the triggers of one angle for every angle, with the voltages of both phase retarders (Dev1 AO 2, 3).
         The voltages change phase_settle_time before the next angle starts, and end on those of the first angle.
         """
-        galvo_triggers, _ = self.generate_galvo_triggers(digital_triggers[0])
         if nang == 2:
             angs = [0, 3]
         elif nang == 3:
@@ -288,13 +254,13 @@ class TriggerSequence:
             angs = [0] * nang
         offset_samples = max(0, self.phase_settle_samples - self.standby_samples)
         digital_triggers = np.pad(digital_triggers, ((0, 0), (0, offset_samples)), mode='edge')
+        galvo_triggers, _ = self.generate_galvo_triggers(digital_triggers[0])
         retard_triggers = np.repeat(self.phase_retards[:, angs], digital_triggers.shape[1], axis=1)
         retard_triggers = np.stack([shift_array(row, self.phase_settle_samples, fill=row[0], direction="backward")
                                     for row in retard_triggers])
         digital_triggers = np.tile(digital_triggers, (1, nang))
         if galvo_triggers is None:  # no 405 pulse, the galvo does not scan
             return digital_triggers, retard_triggers, [2, 3]
-        galvo_triggers = np.pad(galvo_triggers, ((0, 0), (0, offset_samples)), mode='edge')
         galvo_triggers = np.tile(galvo_triggers, (1, nang))
         return digital_triggers, np.vstack((galvo_triggers, retard_triggers)), [0, 1, 2, 3]
 
@@ -387,16 +353,12 @@ class TriggerSequence:
         on_ends = np.flatnonzero(edges == -1)
         if on_starts.size == 0:
             return None
-        self.set_galvo_scan(on_ends[0] - on_starts[0])
-        galvo_x, galvo_y, gate = self.galvo.build_scan()
-        ramp_samples = int(np.argmax(gate))
-        galvo_sequences = np.empty((2, n))
-        galvo_sequences[0] = galvo_x[0]
-        galvo_sequences[1] = galvo_y[0]
+        period = int(np.diff(on_starts, append=on_starts[0] + n).min())
+        scan, ramp_samples = self.galvo.build_scan(self.sample_rate, self.galvo_starts, self.galvo_ranges,
+                                                   int(on_ends[0] - on_starts[0]), period)
+        galvo_sequences = np.repeat(scan[:, :1], n, axis=1)
         for i0 in on_starts:
-            idx = (np.arange(galvo_x.size) + i0 - ramp_samples) % n
-            galvo_sequences[0, idx] = galvo_x
-            galvo_sequences[1, idx] = galvo_y
+            galvo_sequences[:, (np.arange(scan.shape[1]) + i0 - ramp_samples) % n] = scan
         return galvo_sequences
 
     def generate_galvo_triggers(self, laser_ttl):

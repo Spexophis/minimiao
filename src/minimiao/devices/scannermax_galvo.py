@@ -346,348 +346,102 @@ class GalvoSystem:
 
 class GalvoWaveform:
     """
-    Waveform generator for a servo galvo.
+    Waveform of one scan stroke on both axes: ramp, scan, flyback.
+
+    Only the scan range and the scan time are given; the other times follow from them, for the slower axis:
+      ramp     the mirror accelerates from rest to the scan velocity, so that it already moves at constant speed when
+               the scan starts. At least one small step response, longer if the acceleration needs it.
+      flyback  smooth return from the end of the scan to the start of the ramp. At least one small step response and
+               FLYBACK_FACTOR times the fastest possible move, longer if the acceleration needs it.
+      rest     what is left of the period; the mirror settles before the next ramp.
     """
+    FLYBACK_FACTOR = 2.5  # on the bang-bang time of the move, for the servo to follow
+    ACCEL_MARGIN = 0.5  # part of the torque-limited acceleration used for ramp and flyback
 
     def __init__(self, logg=None):
         self.logg = logg or logger.setup_logging()
         self.gs: GalvoSystem = GalvoSystem()
-        self.sample_rate_hz: float = 80e3
-        self.n_pixels: int = 500
-        self.n_lines: int = 500
-        self.pixel_sx: float = -0.2
-        self.pixel_sy: float = 0.2
-        self.pixel_vx: float = 0.002
-        self.pixel_vy: float = 0.00285
-        self.fov_vx = self.pixel_vx * self.n_pixels
-        self.fov_vy = self.pixel_vy * self.n_lines
-        self.t_pixel_dwell_us = 1e6 / self.sample_rate_hz
-        self.scan_velocity_v_us = self.pixel_vx / self.t_pixel_dwell_us
-        self.t_ramp_us: float = 300.0
-        self.ramp_acc_v_us2 = self.scan_velocity_v_us / self.t_ramp_us
-        self.t_scan_us = self.t_pixel_dwell_us * self.n_pixels
-        self.t_flyback_us: float = 510.0
-        self.t_settle_us: float = 750.0
-        self._validate()
+        self._reported = None
 
-    def set_params(self,
-                   sample_rate_hz: float | None,
-                   start_s: tuple | None, pixel_s: tuple | None, pixels_lines: tuple | None,
-                   t_ramp_us: float | None, t_flyback_us: float | None, t_settle_us: float | None):
+    def _samples(self, t_us, sample_rate_hz):
+        return max(int(np.ceil(round(t_us * 1e-6 * sample_rate_hz, 6))), 2)
+
+    def ramp_time_us(self, velocity):
+        """velocity: scan velocity, V/us"""
+        a_max = self.ACCEL_MARGIN * self.gs.max_command_accel_V_per_us2
+        return max(self.gs.motor.step_response_small_step_us, abs(velocity) / a_max)
+
+    def flyback_time_us(self, velocity, distance):
+        """velocity: at the end of the scan, V/us; distance: from there back to the start of the ramp, V"""
+        a_max = self.ACCEL_MARGIN * self.gs.max_command_accel_V_per_us2
+        t = max(self.gs.motor.step_response_small_step_us, self.FLYBACK_FACTOR * self.gs.min_ramp_time_us(distance))
+        while True:
+            _, vel, acc = self.get_trajectory(np.linspace(0, t, 200), p0=distance, v0=velocity)
+            if np.abs(vel).max() <= self.gs.max_command_velocity_V_per_us and np.abs(acc).max() <= a_max:
+                return t
+            t *= 1.1
+
+    def build_scan(self, sample_rate_hz, starts, ranges, scan_samples, period_samples=None):
         """
-        Set Scan Parameters
+        starts, ranges: (x, y) start and range of the scan, V. A range of 0 keeps the axis at its start.
+        scan_samples: duration of the scan. period_samples: time from one scan to the next, for checking.
+        Returns the (2, n) voltages and the number of ramp samples before the scan starts.
+        Raises ValueError if the galvo cannot do this scan.
         """
-        if sample_rate_hz is not None:
-            self.sample_rate_hz = sample_rate_hz
-            self.t_pixel_dwell_us = 1e6 / self.sample_rate_hz
-        if start_s is not None:
-            self.pixel_sx, self.pixel_sy = start_s
-        if pixel_s is not None:
-            self.pixel_vx, self.pixel_vy = pixel_s
-            self.scan_velocity_v_us = self.pixel_vx / self.t_pixel_dwell_us
-        if pixels_lines is not None:
-            self.n_pixels, self.n_lines = pixels_lines
-            self.t_scan_us = self.t_pixel_dwell_us * self.n_pixels
-        self.fov_vx = self.pixel_vx * self.n_pixels
-        self.fov_vy = self.pixel_vy * self.n_lines
-        if t_ramp_us is not None:
-            self.t_ramp_us = t_ramp_us
-            self.ramp_acc_v_us2 = self.scan_velocity_v_us / self.t_ramp_us
-        if t_flyback_us is not None:
-            self.t_flyback_us = t_flyback_us
-        if t_settle_us is not None:
-            self.t_settle_us = t_settle_us
-        self._validate()
+        dt_us = 1e6 / sample_rate_hz
+        scan_us = scan_samples * dt_us
+        velocities = [r_ / scan_us for r_ in ranges]
+        v_max = self.gs.max_command_velocity_V_per_us
+        if max(np.abs(velocities)) > v_max:
+            raise ValueError(f"Galvo scan too fast: {max(ranges):.3f} V in {scan_us:.0f} us, the limit is "
+                             f"{v_max:.3f} V/us; reduce the scan range or make the DO#0 pulse longer")
 
-    @property
-    def _fov_mech_deg(self) -> float:
-        """Half-FOV in mechanical degrees (+peak to center)."""
-        return self.fov_vx * self.gs.deg_per_volt_mechanical
+        ramp_samples = self._samples(max(self.ramp_time_us(v) for v in velocities), sample_rate_hz)
+        ramp_us = ramp_samples * dt_us
+        # the ramp starts velocity * ramp / 2 before the scan
+        distances = [r_ + v * ramp_us / 2 for r_, v in zip(ranges, velocities)]
+        # one more sample: the trajectory lasts (samples - 1) * dt
+        back_samples = self._samples(max(self.flyback_time_us(v, d) for v, d in zip(velocities, distances)),
+                                     sample_rate_hz) + 1
 
-    @property
-    def _fov_optical_deg(self) -> float:
-        """Half-FOV in optical degrees."""
-        return self._fov_mech_deg * 2.0
+        ramp_t = np.arange(ramp_samples) * dt_us
+        scan_t = np.arange(scan_samples) * dt_us
+        back_t = np.arange(back_samples) * dt_us
+        waveforms = []
+        for start, v, d in zip(starts, velocities, distances):
+            rest = start - v * ramp_us / 2
+            back, _, _ = self.get_trajectory(back_t, p0=d, v0=v)
+            waveforms.append(np.hstack((rest + 0.5 * v / ramp_us * ramp_t ** 2, start + v * scan_t, rest + back)))
+        waveforms = np.array(waveforms)
+        self._check(waveforms, ranges, scan_us, ramp_us, (back_samples - 1) * dt_us, dt_us, period_samples)
+        return waveforms, ramp_samples
 
-    @property
-    def _t_line_us(self) -> float:
-        """
-        Total period of one scan line:
-        ramp → scan → flyback → settle
-        """
-        return self.t_ramp_us + self.t_scan_us + self.t_flyback_us + self.t_settle_us
-
-    @property
-    def _line_freq_hz(self) -> float:
-        """Line repetition frequency [Hz]."""
-        return 1e6 / self._t_line_us
-
-    @property
-    def _scan_velocity_deg_s(self) -> float:
-        """
-        Mean angular velocity during the active scan stroke [mech °/s].
-        v = (2 × fov_mech_deg) / t_scan_s
-        The factor 2 is because the mirror sweeps across the full FOV
-        (−fov → +fov = 2 × fov_mech_deg total travel).
-        """
-        return (2.0 * self._fov_mech_deg) / (self.t_scan_us * 1e-6)
-
-    @property
-    def _scan_velocity_rad_s(self) -> float:
-        return math.radians(self._scan_velocity_deg_s)
-
-    @property
-    def _flyback_velocity_deg_s(self) -> float:
-        """
-        Mean angular velocity during flyback [mech °/s].
-        Flyback covers 2 × fov_mech_deg in t_flyback_us.
-        """
-        return (2.0 * self._fov_mech_deg) / (self.t_flyback_us * 1e-6)
-
-    def _validate(self):
-        """
-        Validate all waveform parameters against the Saturn 9B / Mach-DSP limits.
-        """
-        m = self.gs
-        errors = []
-        warnings = []
-        info = []
-
-        # ── Derived quantities used throughout ─────────────────────────
-        fov_mech = self._fov_mech_deg  # mechanical degrees (half-amplitude)
-        fov_optical = self._fov_optical_deg  # optical degrees (half-amplitude)
-        t_line_us = self._t_line_us
-        line_freq = self._line_freq_hz
-        scan_vel = self._scan_velocity_deg_s
-        flyback_vel = self._flyback_velocity_deg_s
-
-        for name, val in [
-            ('sample_rate_hz', self.sample_rate_hz),
-            ('fov_vx', self.fov_vx),
-            ('fov_vx', self.fov_vy),
-            ('n_pixels', self.n_pixels),
-            ('n_lines', self.n_lines),
-            ('t_pixel_dwell_us', self.t_pixel_dwell_us),
-            ('t_scan_us', self.t_scan_us),
-            ('t_flyback_us', self.t_flyback_us),
-            ('t_ramp_us', self.t_ramp_us),
-            ('t_settle_us', self.t_settle_us),
-        ]:
-            if val <= 0:
-                errors.append(f"{name} must be > 0 (got {val}).")
-
-        # t_pixel_dwell_us must match sample_rate_hz
-        expected_dwell_us = 1e6 / self.sample_rate_hz
-        if not math.isclose(self.t_pixel_dwell_us, expected_dwell_us, rel_tol=1e-4):
-            errors.append(
-                f"t_pixel_dwell_us ({self.t_pixel_dwell_us:.3f} μs) is inconsistent "
-                f"with sample_rate_hz ({self.sample_rate_hz:.0f} Hz). "
-                f"Expected {expected_dwell_us:.3f} μs."
-            )
-
-        # t_scan_us must equal n_pixels × t_pixel_dwell_us
-        expected_scan_us = self.n_pixels * self.t_pixel_dwell_us
-        if not math.isclose(self.t_scan_us, expected_scan_us, rel_tol=1e-4):
-            errors.append(
-                f"t_scan_us ({self.t_scan_us:.1f} μs) is inconsistent with "
-                f"n_pixels × t_pixel_dwell_us = {expected_scan_us:.1f} μs."
-            )
-
-        # FOV voltage must not exceed driver command range
-        if self.fov_vx + self.pixel_sx > m.max_command_voltage_v:
-            errors.append(
-                f"fov_vx ({self.fov_vx + self.pixel_sx:.2f} V) exceeds max driver command range "
-                f"(±{m.max_command_voltage_v:.0f} V)."
-            )
-
-        if self.fov_vy + self.pixel_sy > m.max_command_voltage_v:
-            errors.append(
-                f"fov_vy ({self.fov_vy + self.pixel_sy:.2f} V) exceeds max driver command range "
-                f"(±{m.max_command_voltage_v:.0f} V)."
-            )
-
-        # FOV mechanical angle must not exceed galvo max travel
-        if fov_mech > m.motor.max_scan_angle_mech_deg:
-            errors.append(
-                f"fov_v maps to ±{fov_mech:.2f}° mechanical, which exceeds the "
-                f"galvo max of ±{m.motor.max_scan_angle_mech_deg:.0f}°. "
-                f"Reduce fov_v to ≤ {m.motor.max_scan_angle_mech_deg * m.driver.command_scale_V_per_mech_deg:.1f} V."
-            )
-
-        # Warn if FOV is > 90 % of max range (risk of over-position trip)
-        fov_utilisation = fov_mech / m.motor.max_scan_angle_mech_deg
-        if 0.9 < fov_utilisation <= 1.0:
-            warnings.append(
-                f"fov_v uses {fov_utilisation * 100:.1f}% of the galvo's angular range. "
-                f"Leave at least 10% headroom to avoid over-position faults."
-            )
-
-        max_vel_deg_s = m.max_angular_velocity_deg_s
-
-        if scan_vel > max_vel_deg_s:
-            errors.append(
-                f"Scan velocity ({scan_vel:.0f} °/s mech) exceeds back-EMF limited "
-                f"max of {max_vel_deg_s:.0f} °/s. "
-                f"Reduce fov_v or increase t_scan_us."
-            )
-        elif scan_vel > 0.8 * max_vel_deg_s:
-            warnings.append(
-                f"Scan velocity ({scan_vel:.0f} °/s) is {scan_vel / max_vel_deg_s * 100:.0f}% "
-                f"of the back-EMF limit ({max_vel_deg_s:.0f} °/s). "
-                f"Drive may saturate on acceleration at line boundaries."
-            )
-
-        if flyback_vel > max_vel_deg_s:
-            errors.append(
-                f"Flyback mean velocity ({flyback_vel:.0f} °/s mech) exceeds "
-                f"back-EMF limited max of {max_vel_deg_s:.0f} °/s. "
-                f"Increase t_flyback_us."
-            )
-
-        # Flyback must complete a full 2×fov_mech_deg swing.
-        # Minimum transit time is the bang-bang limit; add 2× for PID settling.
-        min_flyback_transit_us = m.min_step_time_us(2.0 * fov_mech)
-        min_flyback_with_settle_us = min_flyback_transit_us * 2.5  # empirical safety factor
-
-        if self.t_flyback_us < min_flyback_transit_us:
-            errors.append(
-                f"t_flyback_us ({self.t_flyback_us:.0f} μs) is shorter than the "
-                f"theoretical minimum bang-bang transit time "
-                f"({min_flyback_transit_us:.0f} μs) for a {2 * fov_mech:.2f}° swing. "
-                f"The servo cannot physically complete this move."
-            )
-        elif self.t_flyback_us < min_flyback_with_settle_us:
-            warnings.append(
-                f"t_flyback_us ({self.t_flyback_us:.0f} μs) is below the recommended "
-                f"minimum including settling ({min_flyback_with_settle_us:.0f} μs). "
-                f"Position may not be settled at scan start, causing line shear."
-            )
-
-        # After flyback the mirror must ring down before pixel acquisition.
-        # Minimum settle ≈ 2.5× the small-angle 99%-step-response time.
-        step_resp_us = m.motor.step_response_small_step_us  # 300 μs
-        min_settle_us = step_resp_us * 2.5  # ≈ 750 μs
-
-        if self.t_settle_us < step_resp_us:
-            errors.append(
-                f"t_settle_us ({self.t_settle_us:.0f} μs) is shorter than the "
-                f"small-angle step response ({step_resp_us:.0f} μs). "
-                f"Mirror oscillation will corrupt the first pixels of every line."
-            )
-        elif self.t_settle_us < min_settle_us:
-            warnings.append(
-                f"t_settle_us ({self.t_settle_us:.0f} μs) is below the recommended "
-                f"2.5× step-response margin ({min_settle_us:.0f} μs). "
-                f"First pixels may be slightly distorted."
-            )
-
-        # t_ramp must be long enough to slew from rest to the start-of-scan
-        # position (full fov_mech travel from −fov to +fov edge).
-        min_ramp_us = m.min_step_time_us(fov_mech) * 2.0
-
-        if self.t_ramp_us < min_ramp_us:
-            warnings.append(
-                f"t_ramp_us ({self.t_ramp_us:.0f} μs) may be insufficient to slew to "
-                f"the scan start position ({fov_mech:.2f}° mechanical). "
-                f"Recommended minimum: {min_ramp_us:.0f} μs."
-            )
-
-        # Phase lag at the line scan frequency must be acceptable.
-        # >45° means the servo is already at its −3 dB point.
-        phase_lag = m.phase_lag_deg(line_freq)
-
-        if line_freq > m.closed_loop_bandwidth_Hz:
-            errors.append(
-                f"Line frequency ({line_freq:.1f} Hz) exceeds the closed-loop "
-                f"bandwidth ({m.closed_loop_bandwidth_Hz:.0f} Hz). "
-                f"The servo cannot track the command waveform. "
-                f"Reduce scan speed or increase t_line."
-            )
-        elif phase_lag > 25.0:
-            warnings.append(
-                f"Phase lag at line frequency ({line_freq:.1f} Hz) is {phase_lag:.1f}°. "
-                f"Above 25° geometric distortion becomes significant. "
-                f"Consider phase pre-compensation or reducing line frequency."
-            )
-
-        # Pixel dwell below ~1 μs means DAC update period is < servo response.
-        if self.t_pixel_dwell_us < 1.0:
-            warnings.append(
-                f"t_pixel_dwell_us ({self.t_pixel_dwell_us:.2f} μs) is very short. "
-                f"The galvo position may shift significantly within a single pixel."
-            )
-
-        # # Maximum practical sample rate: respect electrical BW ceiling
-        # if self.sample_rate_hz > m.electrical_bandwidth_hz:
-        #     warnings.append(
-        #         f"sample_rate_hz ({self.sample_rate_hz / 1e3:.1f} kHz) exceeds the "
-        #         f"coil electrical bandwidth ceiling ({m.electrical_bandwidth_hz:.0f} Hz). "
-        #         f"Current commands above this frequency are attenuated by the coil L/R."
-        #     )
-
-        t_frame_ms = (t_line_us * self.n_lines) / 1e3
-        frame_rate = 1e3 / t_frame_ms if t_frame_ms > 0 else 0.0
-
-        info.append(f"FOV                  : ±{fov_mech:.2f}° mech / ±{fov_optical:.2f}° optical")
-        info.append(f"Pixel dwell          : {self.t_pixel_dwell_us:.2f} μs")
-        info.append(f"Scan time per line   : {self.t_scan_us:.1f} μs")
-        info.append(f"Full line period     : {t_line_us:.1f} μs  (ramp+scan+flyback+settle)")
-        info.append(f"Line frequency       : {line_freq:.2f} Hz")
-        info.append(f"Phase lag @ f_line   : {phase_lag:.1f}°")
-        info.append(f"Scan velocity        : {scan_vel:.0f} °/s mech  ({scan_vel / max_vel_deg_s * 100:.1f}% of limit)")
-        info.append(f"Flyback velocity     : {flyback_vel:.0f} °/s mech")
-        info.append(f"Total frame time     : {t_frame_ms:.2f} ms  →  {frame_rate:.2f} fps")
-        info.append(f"Min flyback transit  : {min_flyback_transit_us:.0f} μs  (bang-bang)")
-        info.append(f"Min flyback+settle   : {min_flyback_with_settle_us:.0f} μs  (recommended)")
-
-        for msg in info:
-            self.logg.info(f"[galvo validate] {msg}")
-        for msg in warnings:
-            self.logg.warning(f"[galvo validate] WARNING: {msg}")
-        for msg in errors:
-            self.logg.error(f"[galvo validate] ERROR: {msg}")
-
-        if warnings:
-            print(
-                f"GalvoWaveform has {len(warnings)} warnings(s):\n"
-                + "\n".join(f"  [{i + 1}] {e}" for i, e in enumerate(warnings))
-            )
-
-        if errors:
-            raise ValueError(
-                f"GalvoWaveform has {len(errors)} hard error(s):\n"
-                + "\n".join(f"  [{i + 1}] {e}" for i, e in enumerate(errors))
-            )
-
-    def build_scan(self):
-        sr = self.sample_rate_hz
-        dt = 1.0 / sr
-        dt_us = dt * 1e6
-
-        ramp_samps = int(np.ceil(self.t_ramp_us * 1e-6 * sr))
-        scan_samps = int(np.ceil(self.t_scan_us * 1e-6 * sr))
-        back_samps = int(np.ceil(self.t_flyback_us * 1e-6 * sr))
-
-        ramp_t = np.arange(ramp_samps) * dt_us
-        ramp_curve = 0.5 * self.ramp_acc_v_us2 * ramp_t ** 2
-        offset = self.pixel_sx - ramp_curve[-1]
-        ramp_curve += offset
-        scan_t = np.arange(scan_samps) * dt_us
-        scan_curve = self.scan_velocity_v_us * scan_t + self.pixel_sx
-        back_t = np.arange(back_samps) * dt_us
-        back_curve, vel, acc = ramp_curve[0] + self.get_trajectory(back_t, p0=scan_curve[-1] - ramp_curve[0],
-                                                                   v0=self.scan_velocity_v_us)
-        one_period_x = np.hstack((ramp_curve, scan_curve, back_curve))
-        ramp_curve = 0.5 * self.ramp_acc_v_us2 * ramp_t ** 2
-        offset = self.pixel_sy - ramp_curve[-1]
-        ramp_curve += offset
-        scan_curve = self.scan_velocity_v_us * scan_t + self.pixel_sy
-        back_curve, vel, acc = ramp_curve[0] + self.get_trajectory(back_t, p0=scan_curve[-1] - ramp_curve[0],
-                                                                   v0=self.scan_velocity_v_us)
-        one_period_y = np.hstack((ramp_curve, scan_curve, back_curve))
-        gate = np.hstack((np.zeros(ramp_samps), np.ones(scan_samps), np.zeros(back_samps)))
-
-        return one_period_x, one_period_y, gate
+    def _check(self, waveforms, ranges, scan_us, ramp_us, back_us, dt_us, period_samples):
+        limit = min(self.gs.max_command_voltage_v,
+                    self.gs.motor.max_scan_angle_mech_deg * self.gs.driver.command_scale_V_per_mech_deg)
+        for axis, w in zip("XY", waveforms):
+            if np.abs(w).max() > limit:
+                raise ValueError(f"Galvo {axis} would go from {w.min():.2f} to {w.max():.2f} V including ramp and "
+                                 f"flyback, the limit is +-{limit:.1f} V")
+        rest_us = None
+        if period_samples is not None:
+            rest_us = (period_samples - waveforms.shape[1]) * dt_us
+            if rest_us < 0:
+                raise ValueError(f"Galvo scan does not fit: ramp, scan and flyback take "
+                                 f"{waveforms.shape[1] * dt_us:.0f} us, the next scan starts after "
+                                 f"{period_samples * dt_us:.0f} us; increase Interval or Transfer")
+        params = (tuple(ranges), scan_us, ramp_us, back_us, rest_us)
+        if params == self._reported:
+            return
+        self._reported = params
+        self.logg.info(f"Galvo scan {ranges[0]:.3f} x {ranges[1]:.3f} V: ramp {ramp_us:.0f} us, scan {scan_us:.0f} us, "
+                       f"flyback {back_us:.0f} us" + ("" if rest_us is None else f", rest {rest_us:.0f} us"))
+        step_us = self.gs.motor.step_response_small_step_us
+        if any(ranges) and scan_us < step_us:
+            self.logg.warning(f"Galvo scan time {scan_us:.0f} us is shorter than the step response ({step_us:.0f} us): "
+                              f"the mirror will not follow the whole range")
+        if any(ranges) and rest_us is not None and rest_us < step_us:
+            self.logg.warning(f"Galvo has only {rest_us:.0f} us to settle before the next scan")
 
     def get_trajectory(self,
                        t: np.ndarray,
@@ -706,9 +460,6 @@ class GalvoWaveform:
         v1    : end velocity      (default 0).
         a1    : end acceleration  (default 0).
         """
-        a_max = self.gs.max_command_accel_V_per_us2  # maximum allowed acceleration
-        v_max = self.gs.max_command_velocity_V_per_us  # maximum allowed velocity
-
         T = t[-1] - t[0]
         tau = (t - t[0]) / T
 
@@ -734,18 +485,5 @@ class GalvoWaveform:
         pos = c0 + c1 * tau + c2 * tau ** 2 + c3 * tau ** 3 + c4 * tau ** 4 + c5 * tau ** 5
         vel = (c1 + 2 * c2 * tau + 3 * c3 * tau ** 2 + 4 * c4 * tau ** 3 + 5 * c5 * tau ** 4) / T
         acc = (2 * c2 + 6 * c3 * tau + 12 * c4 * tau ** 2 + 20 * c5 * tau ** 3) / T ** 2
-
-        peak_v = float(np.max(np.abs(vel)))
-        peak_a = float(np.max(np.abs(acc)))
-
-        violations = []
-        if peak_v > v_max:
-            T_min_v = T * (peak_v / v_max)
-            violations.append(f"velocity {peak_v:.4g} > v_max {v_max:.4g}  (need T >= {T_min_v:.4g})")
-        if peak_a > a_max:
-            T_min_a = T * np.sqrt(peak_a / a_max)
-            violations.append(f"acceleration {peak_a:.4g} > a_max {a_max:.4g}  (need T >= {T_min_a:.4g})")
-        if violations:
-            raise ValueError("Trajectory constraint violated: " + "; ".join(violations))
 
         return pos, vel, acc

@@ -269,9 +269,6 @@ class ControlPanel(QWidget):
         self.QDoubleSpinBox_galvo_y = cw.DoubleSpinBoxWidget(-10, 10, 0.020, 3, 0.000)
         self.QDoubleSpinBox_galvo_range_y = cw.DoubleSpinBoxWidget(0, 10, 0.001, 4, 0.6)
         self.QDoubleSpinBox_galvo_step_y = cw.DoubleSpinBoxWidget(0, 10, 0.001, 4, 0.0)
-        self.QSpinBox_galvo_ramp_time = cw.SpinBoxWidget(0, 2000, 1, 240)
-        self.QSpinBox_galvo_step_response = cw.SpinBoxWidget(0, 2000, 1, 320)
-        self.QSpinBox_galvo_return_time = cw.SpinBoxWidget(0, 2000, 1, 320)
 
         galvo_scroll_layout.addRow(cw.LabelWidget(str('ScannerMax Galvo')))
         galvo_scroll_layout.addRow(cw.FrameWidget())
@@ -281,9 +278,6 @@ class ControlPanel(QWidget):
         galvo_scroll_layout.addRow(cw.LabelWidget(str('Position Y / V')), self.QDoubleSpinBox_galvo_y)
         galvo_scroll_layout.addRow(cw.LabelWidget(str('Scan Range Y / V')), self.QDoubleSpinBox_galvo_range_y)
         galvo_scroll_layout.addRow(cw.LabelWidget(str('Scan Step Y / V')), self.QDoubleSpinBox_galvo_step_y)
-        galvo_scroll_layout.addRow(cw.LabelWidget(str('Galvo Ramp / us')), self.QSpinBox_galvo_ramp_time)
-        galvo_scroll_layout.addRow(cw.LabelWidget(str('Galvo Return / us')),self.QSpinBox_galvo_return_time)
-        galvo_scroll_layout.addRow(cw.LabelWidget(str('Galvo StpResp / us')),self.QSpinBox_galvo_step_response)
 
         group_layout = QHBoxLayout(group)
         group_layout.addWidget(mad_deck_scroll_area)
@@ -678,9 +672,6 @@ class ControlPanel(QWidget):
         return ([self.QDoubleSpinBox_galvo_x.value(), self.QDoubleSpinBox_galvo_y.value()],
                 [self.QDoubleSpinBox_galvo_range_x.value(), self.QDoubleSpinBox_galvo_range_y.value()],
                 [self.QDoubleSpinBox_galvo_step_x.value(), self.QDoubleSpinBox_galvo_step_y.value()])
-
-    def get_galvo_scan_parameters(self):
-        return [self.QSpinBox_galvo_ramp_time.value(), self.QSpinBox_galvo_step_response.value(), self.QSpinBox_galvo_return_time.value()]
 
     @pyqtSlot(bool)
     def set_laser_405(self, checked: bool):

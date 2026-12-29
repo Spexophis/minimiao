@@ -317,9 +317,7 @@ class CommandExecutor(QObject):
 
     def update_galvo_scanning(self):
         origins, ranges, steps = self.ctrl_panel.get_galvo_scans()
-        ramp, step_response, return_time = self.ctrl_panel.get_galvo_scan_parameters()
-        self.trg.update_galvo_scan_parameters(origins=origins, ranges=ranges, steps=steps,
-                                              returns=(ramp, return_time, step_response))
+        self.trg.update_galvo_scan_parameters(origins=origins, ranges=ranges, steps=steps)
 
     @pyqtSlot(float, float)
     def set_galvo_positions(self, value_x: float, value_y: float):
