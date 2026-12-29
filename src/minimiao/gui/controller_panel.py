@@ -322,7 +322,7 @@ class ControlPanel(QWidget):
         group = cw.GroupWidget()
         daq_scroll_area, daq_scroll_layout = cw.create_scroll_area("G")
 
-        self.QSpinBox_daq_sample_rate = cw.SpinBoxWidget(100, 1250, 1, 250)
+        self.QSpinBox_daq_sample_rate = cw.SpinBoxWidget(100, 1250, 1, 200)
         self.QPushButton_plot_trigger = cw.PushButtonWidget("Plot Triggers")
         self.QPushButton_reset_daq = cw.PushButtonWidget("Reset")
         self.QDoubleSpinBox_ttl_start_on_405 = cw.DoubleSpinBoxWidget(0, 50, 0.001, 5, 0.008)
@@ -483,8 +483,8 @@ class ControlPanel(QWidget):
         self.QPushButton_acquire.clicked.connect(self.run_acquisition)
         self.QPushButton_resolft_calibration.clicked.connect(self.run_resolft_calibration)
         self.QPushButton_rsfps_unmixing.clicked.connect(self.run_rsfps_unmixing)
-        self.QComboBox_live_modes.currentIndexChanged.connect(self.load_selected_digital_timing_presets)
-        self.QComboBox_acquisition_modes.currentIndexChanged.connect(self.load_selected_digital_timing_presets)
+        self.QComboBox_live_modes.currentTextChanged.connect(self.load_digital_timing_preset)
+        self.QComboBox_acquisition_modes.currentTextChanged.connect(self.load_digital_timing_preset)
         self.QPushButton_save_live_timing_presets.clicked.connect(lambda: self.save_digital_timing_preset("live"))
         self.QPushButton_save_acquisition_timing_presets.clicked.connect(
             lambda: self.save_digital_timing_preset("acquisition"))
@@ -531,7 +531,7 @@ class ControlPanel(QWidget):
                 self.QSpinBox_scmos_coordinate_bin.value()]
 
     def get_scmos_exposure(self):
-        return self.QDoubleSpinBox_scmos_t_exposure.value(), self.QDoubleSpinBox_scmos_t_standby.value(),
+        return self.QDoubleSpinBox_scmos_t_exposure.value()
 
     def get_scmos_gain(self):
         return self.QSpinBox_scmos_gain.value()
@@ -545,7 +545,7 @@ class ControlPanel(QWidget):
         return self.QSpinBox_cmos_gain.value()
 
     def get_cmos_exposure(self):
-        return self.QDoubleSpinBox_cmos_t_exposure.value()
+        return self.QDoubleSpinBox_cmos_t_exposure.value(), self.QDoubleSpinBox_cmos_t_standby.value()
 
     def get_imaging_cameras(self):
         """Channels of the cameras to run: ["green"], ["red"], ["green", "red"]; [] if none is loaded."""
@@ -827,26 +827,12 @@ class ControlPanel(QWidget):
     def run_rsfps_unmixing(self):
         self.Signal_rsfps_unmixing.emit()
 
-    @pyqtSlot()
-    def load_selected_digital_timing_presets(self):
-        text = self.QComboBox_live_modes.currentText()
-        values = self.digital_timing_presets.get(text, {})
-        self.QDoubleSpinBox_step_x.setValue(values.get("QDoubleSpinBox_step_x", 0))
-        self.QDoubleSpinBox_step_y.setValue(values.get("QDoubleSpinBox_step_y", 0))
-        self.QDoubleSpinBox_step_z.setValue(values.get("QDoubleSpinBox_step_z", 0))
-        self.QDoubleSpinBox_range_x.setValue(values.get("QDoubleSpinBox_range_x", 0))
-        self.QDoubleSpinBox_range_y.setValue(values.get("QDoubleSpinBox_range_y", 0))
-        self.QDoubleSpinBox_range_z.setValue(values.get("QDoubleSpinBox_range_z", 0))
-        self.QDoubleSpinBox_ttl_start_on_405.setValue(values.get("QDoubleSpinBox_ttl_start_on_405", 0))
-        self.QDoubleSpinBox_ttl_stop_on_405.setValue(values.get("QDoubleSpinBox_ttl_stop_on_405", 0))
-        self.QDoubleSpinBox_ttl_start_off_488.setValue(values.get("QDoubleSpinBox_ttl_start_off_488", 0))
-        self.QDoubleSpinBox_ttl_stop_off_488.setValue(values.get("QDoubleSpinBox_ttl_stop_off_488", 0))
-        self.QDoubleSpinBox_ttl_start_read_488.setValue(values.get("QDoubleSpinBox_ttl_start_read_488", 0))
-        self.QDoubleSpinBox_ttl_stop_read_488.setValue(values.get("QDoubleSpinBox_ttl_stop_read_488", 0))
-        self.QDoubleSpinBox_ttl_start_emccd.setValue(values.get("QDoubleSpinBox_ttl_start_emccd", 0))
-        self.QDoubleSpinBox_ttl_stop_emccd.setValue(values.get("QDoubleSpinBox_ttl_stop_emccd", 0))
-        self.QDoubleSpinBox_ttl_start_scmos.setValue(values.get("QDoubleSpinBox_ttl_start_scmos", 0))
-        self.QDoubleSpinBox_ttl_stop_scmos.setValue(values.get("QDoubleSpinBox_ttl_stop_scmos", 0))
+    def load_digital_timing_preset(self, mode: str):
+        """Show the preset saved for this mode; what it does not contain keeps its current value."""
+        for name, value in self.digital_timing_presets.get(mode, {}).items():
+            widget = getattr(self, name, None)
+            if widget is not None:
+                widget.setValue(value)
 
     @pyqtSlot(str)
     def save_digital_timing_preset(self, m: str):

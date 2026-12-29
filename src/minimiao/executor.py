@@ -110,6 +110,10 @@ class CommandExecutor(QObject):
 
     def _initial_setup(self):
         try:
+            self.update_daq_sample_rate(self.ctrl_panel.QSpinBox_daq_sample_rate.value())
+        except Exception as e:
+            self.logg.error(f"Initial setup Error: {e}")
+        try:
             self._update_deck_display()
         except Exception as e:
             self.logg.error(f"Initial setup Error: {e}")
@@ -377,7 +381,7 @@ class CommandExecutor(QObject):
         self.devs.img_cam = self.active_cams[self.img_channel]
 
     def set_camera_roi(self):
-        rois = {"green": self.ctrl_panel.get_emccd_roi, "red": self.ctrl_panel.get_cmos_roi}
+        rois = {"green": self.ctrl_panel.get_emccd_roi, "red": self.ctrl_panel.get_scmos_roi}
         for ch, cam in self.active_cams.items():
             try:
                 x, y, nx, ny, bn = rois[ch]()
@@ -399,8 +403,8 @@ class CommandExecutor(QObject):
 
     @pyqtSlot(int)
     def update_daq_sample_rate(self, sr: int):
-        self.trg.update_sampling_rate(sr * 1000)
         self.devs.daq.sample_rate = sr * 1000
+        self.trg.update_sampling_rate(sr * 1000)
 
     @pyqtSlot()
     def reset_daq_channels(self):
@@ -596,11 +600,11 @@ class CommandExecutor(QObject):
             self.stop_dpc()
 
     def setup_dpc_camera(self):
-        x, y, nx, ny, bn = self.ctrl_panel.get_scmos_roi()
+        x, y, nx, ny, bn = self.ctrl_panel.get_cmos_roi()
         self.devs.dpc_cam.bin_h, self.devs.dpc_cam.bin_v = bn, bn
         self.devs.dpc_cam.start_h, self.devs.dpc_cam.end_h = x, x + nx - 1
         self.devs.dpc_cam.start_v, self.devs.dpc_cam.end_v = y, y + ny - 1
-        self.devs.dpc_cam.t_exposure, t_readout = self.ctrl_panel.get_scmos_exposure()
+        self.devs.dpc_cam.t_exposure, t_readout = self.ctrl_panel.get_cmos_exposure()
         return t_readout
 
     def write_dpc_illumination(self, t_readout):

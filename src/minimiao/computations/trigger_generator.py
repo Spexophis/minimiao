@@ -18,8 +18,7 @@ class TriggerSequence:
         # digital triggers
         digital_starts = [0.00000, 0.0003, 0.0003, 0.00025, 0.00025, 0.0009]
         digital_ends = [0.00200, 0.0008, 0.0008, 0.003, 0.003, 0.001]
-        self.digital_starts = [int(digital_start * self.sample_rate) for digital_start in digital_starts]
-        self.digital_ends = [int(digital_end * self.sample_rate) for digital_end in digital_ends]
+        self.update_digital_parameters(digital_starts, digital_ends)
         # piezo scanner
         self.piezo_conv_factors = [10., 10., 10.]
         self.piezo_steps = [0.032, 0.032, 0.16]
@@ -102,8 +101,27 @@ class TriggerSequence:
         self.motor_rot_samples = int(np.ceil(self.motor_rot_time * self.sample_rate))
 
     def update_sampling_rate(self, sample_rate=None):
-        if sample_rate is not None:
-            self.sample_rate = sample_rate  # Hz
+        """Set the sample rate and convert every stored time to samples again."""
+        if sample_rate is None:
+            return
+        self.sample_rate = sample_rate  # Hz
+        self.return_samples = int(np.ceil(self.piezo_return_time * self.sample_rate))
+        self.phase_settle_samples = round(self.phase_settle_time * self.sample_rate)
+        self.trigger_pulse_samples = int(np.ceil(self.trigger_pulse_width * self.sample_rate))
+        self.cycle_samples = int(np.ceil(self.cycle_time * self.sample_rate))
+        self.slm_sw_total_samples = round(self.slm_sw_total_time * self.sample_rate)
+        self.slm_sw_end_samples = round(self.slm_sw_end_time * self.sample_rate)
+        self.slm_sw_on_samples = round(self.slm_sw_on_time * self.sample_rate)
+        self.motor_jog_samples = int(np.ceil(self.motor_jog_pulse * self.sample_rate))
+        self.motor_rot_samples = int(np.ceil(self.motor_rot_time * self.sample_rate))
+        self.update_slm_parameters(total_time=self.slm_total_time, start_time=self.slm_start_time,
+                                   on_time=self.slm_on_time, end_time=self.slm_end_time,
+                                   delay_time=self.slm_delay_time)
+        self.update_camera_parameters(initial_time=self.initial_time, exposure_time=self.exposure_time,
+                                      standby_time=self.standby_time, frame_rate=1 / self.frame_time,
+                                      interval_time=self.interval_time, transfer_time=self.transfer_time)
+        self.update_digital_parameters(self.digital_start_times, self.digital_end_times)
+        self.update_galvo_scan_parameters()  # after the digital times: the scan lasts as long as DO#0
 
     def update_piezo_scan_parameters(self, piezo_ranges=None, piezo_steps=None, piezo_positions=None,
                                      piezo_return_time=None, piezo_scan_dlt=None):
@@ -178,8 +196,10 @@ class TriggerSequence:
 
     def update_digital_parameters(self, digital_starts=None, digital_ends=None):
         if digital_starts is not None:
+            self.digital_start_times = list(digital_starts)  # s
             self.digital_starts = [int(digital_start * self.sample_rate) for digital_start in digital_starts]
         if digital_ends is not None:
+            self.digital_end_times = list(digital_ends)  # s
             self.digital_ends = [int(digital_end * self.sample_rate) for digital_end in digital_ends]
 
     def update_camera_parameters(self, initial_time=None, exposure_time=None, standby_time=None, frame_rate=None,
