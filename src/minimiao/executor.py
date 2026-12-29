@@ -429,6 +429,10 @@ class CommandExecutor(QObject):
             cam.buffer_size = LIVE_BUFFER_SIZE  # an acquisition leaves its own (small) size behind
             cam.set_roi()
             cam.set_exposure_time()
+            shortest = getattr(cam, "t_min_interval", 0)
+            if self.trg.cycle_time < shortest:
+                self.logg.error(f"{type(cam).__name__} needs {shortest * 1e3:.2f} ms between triggers, the cycle has "
+                                f"{self.trg.cycle_time * 1e3:.2f} ms: it will miss frames, increase Transfer")
         self.viewer.switch_camera({ch: (cam.pixels_y, cam.pixels_x) for ch, cam in self.active_cams.items()})
 
     def start_cameras_live(self):

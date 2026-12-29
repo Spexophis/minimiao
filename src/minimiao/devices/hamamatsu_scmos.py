@@ -2238,11 +2238,17 @@ class Dcam:
         return True
 
 
+SCAN_MODES = {1: "Ultra quiet", 2: "Standard", 3: "Fast"}  # ORCA-Fusion values of READOUT SPEED
+STANDARD_SCAN = 2
+STANDARD_LINE_TIME = 18.7e-6  # s per line: about 43 ms for the 2304 lines of the sensor (23 frames/s)
+
+
 class HamamatsuCamera:
     class CameraSettings:
         def __init__(self):
             self.t_clean = 0.001
-            self.t_readout = 0.004
+            self.line_time = STANDARD_LINE_TIME  # read from the camera in set_standard_scan()
+            self.t_min_interval = 0  # s, shortest trigger interval the camera accepts, see set_exposure_time()
             self.t_exposure = 0
             self.t_accumulate = 0
             self.t_kinetic = 0
@@ -2324,11 +2330,6 @@ class HamamatsuCamera:
             self.logg.info("Set DEFECT CORRECT MODE:" + DCAMPROP.DEFECTCORRECT_MODE(2).name)
         else:
             self.logg.error("Failed to Set DEFECT CORRECT MODE: {}".format(Dcamapi.lasterr()))
-        re = self.dcam.prop_setgetvalue(self.properties['READOUT SPEED'], 2)
-        if re is not False:
-            self.logg.info("Set READOUT SPEED:" + DCAMPROP.READOUTSPEED(0x7FFFFFFF).name)
-        else:
-            self.logg.error("Failed to Set READOUT SPEED: {}".format(Dcamapi.lasterr()))
         re = self.dcam.prop_setgetvalue(self.properties['READOUT DIRECTION'], 1)
         if re is not False:
             self.logg.info("Set READOUT DIRECTION:" + DCAMPROP.READOUT_DIRECTION(1).name)
@@ -2364,6 +2365,44 @@ class HamamatsuCamera:
             self.logg.info("Set TRIGGER GLOBAL EXPOSURE:" + DCAMPROP.TRIGGER_GLOBALEXPOSURE(5).name)
         else:
             self.logg.error("Failed to Set TRIGGER GLOBAL EXPOSURE: {}".format(Dcamapi.lasterr()))
+        # last, so that no other setting can change them again
+        self.set_standard_scan()
+        self.set_16bit()
+
+    @property
+    def t_readout(self):
+        """Readout time of the current ROI, s: the lines are read one after the other. 10 lines of margin."""
+        return (self.pixels_y + 10) * self.line_time
+
+    def set_standard_scan(self):
+        self.dcam.prop_setgetvalue(DCAM_IDPROP.READOUTSPEED, STANDARD_SCAN)
+        speed = self.dcam.prop_getvalue(DCAM_IDPROP.READOUTSPEED)
+        if speed is False or int(speed) != STANDARD_SCAN:
+            self.logg.error(f"Hamamatsu is NOT in Standard scan mode (READOUT SPEED = {speed}): {self.dcam.lasterr()}")
+        else:
+            self.logg.info(f"Hamamatsu scan mode: {SCAN_MODES[STANDARD_SCAN]}")
+        readout = self.dcam.prop_getvalue(DCAM_IDPROP.TIMING_READOUTTIME)
+        lines = self.dcam.prop_getvalue(DCAM_IDPROP.IMAGE_HEIGHT)
+        if not readout or not lines:
+            self.logg.error(f"Failed to read the readout time, using {self.line_time * 1e6:.2f} us per line")
+            return
+        self.line_time = readout / lines
+        self.logg.info(f"Hamamatsu readout: {readout * 1e3:.2f} ms for {int(lines)} lines, "
+                       f"{self.line_time * 1e6:.2f} us per line")
+        if not 0.8 < self.line_time / STANDARD_LINE_TIME < 1.2:
+            self.logg.warning(f"This is not the line time of the Standard scan of an ORCA-Fusion "
+                              f"({STANDARD_LINE_TIME * 1e6:.1f} us): check the scan mode")
+
+    def set_16bit(self):
+        self.dcam.prop_setgetvalue(DCAM_IDPROP.IMAGE_PIXELTYPE, DCAM_PIXELTYPE.MONO16)
+        if self.dcam.prop_getvalue(DCAM_IDPROP.BITSPERCHANNEL) != 16:
+            self.dcam.prop_setgetvalue(DCAM_IDPROP.BITSPERCHANNEL, 16)
+        pixel_type = self.dcam.prop_getvalue(DCAM_IDPROP.IMAGE_PIXELTYPE)
+        bits = self.dcam.prop_getvalue(DCAM_IDPROP.BITSPERCHANNEL)
+        if pixel_type == DCAM_PIXELTYPE.MONO16 and bits == 16:
+            self.logg.info("Hamamatsu output: 16 bit")
+        else:
+            self.logg.error(f"Hamamatsu output is NOT 16 bit: pixel type {pixel_type}, {bits} bits per channel")
 
     def close(self):
         if self.acq_thread is not None:
@@ -2429,6 +2468,8 @@ class HamamatsuCamera:
             self.logg.info(f"Set EXPOSURE TIME: {re}")
         else:
             self.logg.error(f"Failed to Set EXPOSURE TIME: {re}")
+        interval = self.dcam.prop_getvalue(DCAM_IDPROP.TIMING_MINTRIGGERINTERVAL)
+        self.t_min_interval = interval if interval is not False else 0
 
     def prepare_live(self):
         self.buffer_size = 128
