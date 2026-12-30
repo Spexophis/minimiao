@@ -49,7 +49,7 @@ class TriggerSequence:
         self.galvo_scan_pos = [dps.size for dps in self.galvo_pos]
         self.galvo_lead_samples = 0  # ramp before the first 405 pulse, see start_with_ramp()
         # phase retarder
-        self.phase_retards = np.array([[0., 0., 0., 0., 0., 0.], [0., 0., 0., 0., 0., 0.]])
+        self.phase_retards = np.array([[2.0, 0., 0., 0., 0., 0.], [0., 0., 0., 0., 0., 0.]])
         # self.phase_retards = np.array([[1.8, 0.99, 0.73, 0.59, 0.52, 0.47], [1.8, 0.99, 0.73, 0.59, 0.52, 0.47]])
         self.phase_settle_time = 0.032  # ~32 ms
         self.phase_settle_samples = round(self.phase_settle_time * self.sample_rate)

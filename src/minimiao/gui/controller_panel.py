@@ -369,10 +369,8 @@ class ControlPanel(QWidget):
         self.QSpinBox_sim_angles = cw.SpinBoxWidget(1, 999, 1, 1)
         self.QSpinBox_sim_phases = cw.SpinBoxWidget(1, 999, 1, 1)
         self.QRadioButton_pol_rotation = cw.RadioButtonWidget('Polar Rotation')
-        self.QDoubleSpinBox_phase_retard_1 = cw.DoubleSpinBoxWidget(0.0, 5.0, 0.1, 3, 1.8)
-        self.QDoubleSpinBox_phase_retard_2 = cw.DoubleSpinBoxWidget(0.0, 5.0, 0.1, 3, 1.8)
-        
-        self.QPushButton_phase_retard = cw.PushButtonWidget("Retard")
+        self.QDoubleSpinBox_phase_retard_1 = cw.DoubleSpinBoxWidget(0.0, 5.0, 0.01, 3, 1.8)
+        self.QDoubleSpinBox_phase_retard_2 = cw.DoubleSpinBoxWidget(0.0, 5.0, 0.01, 3, 1.8)
 
         slm_scroll_layout.addWidget(cw.LabelWidget(str('SLM')), 0, 0, 1, 1)
         slm_scroll_layout.addWidget(self.QComboBox_slm_sequence, 1, 0, 1, 1)
@@ -384,7 +382,6 @@ class ControlPanel(QWidget):
         slm_scroll_layout.addWidget(cw.LabelWidget(str('Phase Retarder')), 0, 4, 1, 1)
         slm_scroll_layout.addWidget(self.QDoubleSpinBox_phase_retard_1, 1, 4, 1, 1)
         slm_scroll_layout.addWidget(self.QDoubleSpinBox_phase_retard_2, 1, 5, 1, 1)
-        slm_scroll_layout.addWidget(self.QPushButton_phase_retard, 1, 6, 1, 1)
 
         group_layout = QHBoxLayout(group)
         group_layout.addWidget(slm_scroll_area)
@@ -466,7 +463,8 @@ class ControlPanel(QWidget):
         self.QPushButton_laser_488_0.clicked.connect(self.set_laser_488_0)
         self.QPushButton_laser_488_1.clicked.connect(self.set_laser_488_1)
         self.QPushButton_laser_405.clicked.connect(self.set_laser_405)
-        self.QPushButton_phase_retard.clicked.connect(self.set_phaser_retard)
+        self.QDoubleSpinBox_phase_retard_1.valueChanged.connect(self.set_phaser_retard)
+        self.QDoubleSpinBox_phase_retard_2.valueChanged.connect(self.set_phaser_retard)
         self.QSpinBox_daq_sample_rate.valueChanged.connect(self.update_daq)
         self.QPushButton_reset_daq.clicked.connect(self.reset_daq)
         self.QPushButton_plot_trigger.clicked.connect(self.plot_trigger_sequence)
