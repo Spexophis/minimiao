@@ -320,6 +320,7 @@ class CommandExecutor(QObject):
     @pyqtSlot()
     def update_galvo_scanner(self):
         self.trg.galvo_fast_axis = self.ctrl_panel.get_galvo_fast_axis()
+        self.trg.line_repetition = self.ctrl_panel.get_line_repetition()
         galvo_positions, galvo_ranges, dot_steps, offset = self.ctrl_panel.get_galvo_scan_parameters()
         self.trg.update_galvo_scan_parameters(origins=galvo_positions, ranges=galvo_ranges, foci=dot_steps,
                                               offsets=offset)
@@ -603,18 +604,22 @@ class CommandExecutor(QObject):
         trace into per-pixel cycles (saved photon counts)."""
         n_lines, n_pixels = self.trg.scan_shape
         pad, lead = self.trg.scan_line_pad, self.trg.scan_frame_lead
-        cycle = ((n_total - lead) // n_lines - pad) // n_pixels
-        if lead + n_lines * (n_pixels * cycle + pad) == n_total:
-            recon.set_pixel_cycle(cycle, pad, lead)
+        rep, r_pad = self.trg.scan_line_rep, self.trg.scan_repeat_pad
+        pads = (rep - 1) * r_pad + pad  # of all passes of a line
+        cycle = ((n_total - lead) // n_lines - pads) // (rep * n_pixels)
+        if lead + n_lines * (rep * n_pixels * cycle + pads) == n_total:
+            recon.set_pixel_cycle(cycle, pad, lead, r_pad)
         else:
-            self.logg.error(f"Cannot split {n_total} samples into {n_lines} lines x {n_pixels} pixel cycles")
+            self.logg.error(f"Cannot split {n_total} samples into {n_lines} lines x {rep} passes x "
+                            f"{n_pixels} pixel cycles")
 
     def _set_scan_recon(self, recon, gates, dwell):
         """Point-scan reconstruction of the current galvo frame: one gate row
         and dwell per detector slot (APD, PMT)."""
         recon.point_scan_gate_mask = gates
         n_lines, n_pixels = self.trg.scan_shape  # set by the generator of the current scan
-        recon.set_point_scan_params(n_lines=n_lines, n_pixels=n_pixels, dwell_samples=dwell)
+        recon.set_point_scan_params(n_lines=n_lines, n_pixels=n_pixels, dwell_samples=dwell,
+                                    line_rep=self.trg.scan_line_rep)
 
     def prepare_video(self, vd_mod, finite=False):
         self.lasers = self.ctrl_panel.get_lasers()
@@ -938,6 +943,8 @@ class CommandExecutor(QObject):
             # (counts; volts for an analog PMT): the full pixel cycle for RESOLFT,
             # the gated samples for point scan. With different APD / PMT windows
             # the gated stacks differ in length and are saved per detector.
+            # Line repetition: every pass is kept as its own line, in scan order
+            # (lines x repetition rows); the image is the mean of the passes.
             n_slots = len(self.rec.live_counts)
             if self.rec.pixel_cycle_samples:
                 stacks = [self.rec.point_scan_cycle_stack(i) for i in range(n_slots)]
@@ -961,6 +968,7 @@ class CommandExecutor(QObject):
             x_axis, y_axis, x_name, x_unit, y_name, y_unit = self.trg.display_axes
             np.savez(str(fd + r"_" + scan + r"_axes.npz"), x=np.asarray(x_axis), y=np.asarray(y_axis),
                      x_name=f"{x_name} ({x_unit})", y_name=f"{y_name} ({y_unit})",  # image columns / rows
+                     line_repetition=self.rec.point_scan_line_rep,  # count rows per image row
                      **self._calibrated_axes())
             z_check = (getattr(self, "_scan_extra", None) or {}).pop("z_check", None)
             if z_check:
@@ -1516,9 +1524,11 @@ class CommandExecutor(QObject):
                                                 threshold_sigma=self.lbl.spot_threshold)
             # voltages where the mirror actually was during each pixel's readout
             mirror = self.lbl.galvo_response(gtr, self.trg.sample_rate, galvo_bw)
-            vmaps = self.lbl.pixel_voltage_maps(mirror, gts[0], ny, nx, pdw[0])
+            rep = self.trg.scan_line_rep
+            vmaps = self.lbl.pixel_voltage_maps(mirror, gts[0], ny * rep, nx, pdw[0])
             if vmaps is None:
                 raise ValueError("pre-scan gate does not match the image size")
+            vmaps = vmaps.reshape(vmaps.shape[0], ny, rep, nx).mean(axis=2)  # mean of the passes, as the image
             for sp in spots:
                 sp["volts"] = self.lbl.voltages_at(vmaps, sp["y"], sp["x"])
             self._labelling_save_points(prefix, spots, gch)
@@ -1579,7 +1589,7 @@ class CommandExecutor(QObject):
                      move_samples=move_samples,  # samples before each readout (move + settle)
                      settle_samples=settle, dither_radius_v=radius, dither_radius_cmd_v=radii_cmd,
                      dither_freq_hz=freqs, galvo_bandwidth_hz=galvo_bw,
-                     prescan_dwell_s=self.lbl.prescan_dwell_s,
+                     prescan_dwell_s=self.lbl.prescan_dwell_s, prescan_line_repetition=self.trg.scan_line_rep,
                      prescan_settle_s=self.lbl.prescan_settle_tau * galvo_tau_s,
                      laser_powers=np.array(self.ctrl_panel.get_cobolt_laser_power("all")))
             if self.devs.daq.analog_data is not None:
@@ -1619,6 +1629,7 @@ class CommandExecutor(QObject):
             galvo_positions, galvo_ranges, dot_steps, offset = self.ctrl_panel.get_galvo_scan_parameters()
             galvo_ranges_l = [2 * galvo_range for galvo_range in galvo_ranges]
             dot_steps_l = [8 * dot_step for dot_step in dot_steps]
+            self.trg.line_repetition = self.ctrl_panel.get_line_repetition()
             self.trg.update_galvo_scan_parameters(origins=galvo_positions, ranges=galvo_ranges_l, foci=dot_steps_l,
                                                   offsets=offset)
             axis_origins, axis_lengths, step_sizes = self.ctrl_panel.get_piezo_scan_parameters()
