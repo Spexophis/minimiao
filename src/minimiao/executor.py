@@ -81,6 +81,8 @@ class CommandExecutor(QObject):
         # DAQ
         self.ctrl_panel.Signal_daq_reset.connect(self.reset_daq_channels)
         self.ctrl_panel.Signal_daq_update.connect(self.update_daq_sample_rate)
+        # the panel loaded its saved rate before this connection: send it once
+        self.update_daq_sample_rate(self.ctrl_panel.QSpinBox_daq_sample_rate.value())
         self.ctrl_panel.Signal_plot_trigger.connect(self.plot_trigger)
         # Acquisitions
         self.ctrl_panel.Signal_video.connect(self.video)
