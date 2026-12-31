@@ -31,7 +31,7 @@ class NIDAQ:
         self.counter_data = None  # [0] APD, [1] digital PMT
         self.analog_pmt_data = None
         self.acq_threads = []
-        self.sample_rate = 50e3
+        self.sample_rate = 200e3
         self.duty_cycle = float(0.5)
         self.mode = None
         self.analog_output_channels = ["Dev1/ao0", "Dev1/ao1", "Dev1/ao2"]

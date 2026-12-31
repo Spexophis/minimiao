@@ -130,7 +130,7 @@ class TriggerSequence:
         lag = int(round(tau_s * self.sample_rate))
         return int(round(self.point_scan_run_in_tau * tau_s * self.sample_rate)), lag
 
-    def __init__(self, galvo, sample_rate=80e3, logg=None):
+    def __init__(self, galvo, sample_rate=200e3, logg=None):
         self.galvo = galvo
         self.logg = logg or logger.setup_logging()
         # daq
