@@ -91,6 +91,7 @@ class PhotonCountList:
     def add_element(self, elements: list, num: int, ind: int):
         with self.lock:
             d = np.asarray(elements, dtype=np.int64)
+            self.received[ind] += int(num)
             self.count_starts[ind] = self.count_ends[ind] % self.count_lens[ind]
             self.count_ends[ind] = (self.count_ends[ind] + num) % self.count_lens[ind]
             # counter values are cumulative; uint32 wrap-around is undone by the cast
@@ -103,8 +104,6 @@ class PhotonCountList:
             self.ind_lists[ind].extend(indices.tolist())
             if self.callback is not None:
                 self.callback(counts, indices, ind)
-            # last: whoever waits for the samples (wait_for_counts) then finds them in the image
-            self.received[ind] += int(num)
 
     def new_run(self):
         """Call before (re)starting the counter tasks: a restarted counter counts

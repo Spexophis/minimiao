@@ -48,13 +48,6 @@ class TriggerSequence:
     scan_shape = (0, 0)
     scan_line_pad = 0
     scan_frame_lead = 0
-    # Line repetition: every line is scanned line_repetition times in a row (the
-    # image is their mean, the count traces keep every pass). scan_line_rep is
-    # the value of the last generated scan, scan_repeat_pad its samples between
-    # two passes of a line (scan_line_pad: after the last pass).
-    line_repetition = 1
-    scan_line_rep = 1
-    scan_repeat_pad = 0
     display_axes = (None, None, "X Position", "V", "Y Position", "V")
 
     # Galvo scan calibration (scan_calibration.ScanCorrector) or None. With it,
@@ -66,20 +59,15 @@ class TriggerSequence:
     # axes are then in um from the centre.
     scan_corrector = None
 
-    def _set_scan_geometry(self, n_lines, n_pixels, line_pad=0, frame_lead=0, axes=None, repeat_pad=None):
+    def _set_scan_geometry(self, n_lines, n_pixels, line_pad=0, frame_lead=0, axes=None):
         self.scan_shape = (int(n_lines), int(n_pixels))
         self.scan_line_pad = int(line_pad)
         self.scan_frame_lead = int(frame_lead)
-        self.scan_line_rep = self._n_line_rep()
-        self.scan_repeat_pad = int(line_pad if repeat_pad is None else repeat_pad)
         if axes is None:
             unit = "V" if self.scan_corrector is None else "um"
             axes = (self._lateral_axis(self.dot_pos[0], 0), self._lateral_axis(self.dot_pos[1], 1),
                     "X Position", unit, "Y Position", unit)
         self.display_axes = axes
-
-    def _n_line_rep(self):
-        return max(int(self.line_repetition), 1)
 
     def _lateral_axis(self, volts, axis):
         """Image axis of a galvo scan direction: volts, or with the calibration
@@ -376,12 +364,6 @@ class TriggerSequence:
         gates = np.tile(gates, self.galvo_scan_pos[pch])
         digital_triggers = np.pad(digital_triggers, ((0, 0), (0, offset_samples)), mode="constant", constant_values=0)
         gates = np.pad(gates, ((0, 0), (0, offset_samples)), mode="constant", constant_values=0)
-        # line repetition: the whole line (with its flyback) again, y held; y steps after the last pass
-        rep = self._n_line_rep()
-        if rep > 1:
-            galvo_sequences[0] = np.tile(galvo_sequences[0], rep)
-            digital_triggers = np.tile(digital_triggers, rep)
-            gates = np.tile(gates, rep)
         n, pch = 1, 1
         galvo_sequences[n] = np.repeat(self.dot_pos[pch], digital_triggers.shape[1])
         step_curve, _, _ = self.galvo.get_trajectory(step_t, p0=0, v0=0, p1=self.dot_steps[1], v1=0)
@@ -390,8 +372,8 @@ class TriggerSequence:
         y_end = step_up.size - line_settle
         step_up[y_end - self.galvo_step_response_samples:y_end] = step_curve
         step_up[y_end:] = self.dot_steps[1]
-        galvo_offset_y = np.linspace(0, self.galvo_offsets[1], digital_triggers.shape[1] // rep)
-        galvo_offset_y = np.tile(galvo_offset_y, self.galvo_scan_pos[1] * rep)
+        galvo_offset_y = np.linspace(0, self.galvo_offsets[1], digital_triggers.shape[1])
+        galvo_offset_y = np.tile(galvo_offset_y, self.galvo_scan_pos[1])
         galvo_sequences[n] += galvo_offset_y + np.tile(step_up, self.galvo_scan_pos[1])
         galvo_offset_x = np.linspace(0, self.galvo_offsets[0], self.galvo_scan_pos[1])
         galvo_offset_x = np.repeat(galvo_offset_x, galvo_sequences[0].shape[0])
@@ -423,10 +405,9 @@ class TriggerSequence:
         Fast PSF cross-section (XZ for ``axis`` 0, YZ for 1) for live viewing
         and alignment: confocal point-scan lines (one DAQ sample per pixel,
         lasers and detectors gated on during the line, galvo lag compensated)
-        along ``axis``, one line (``line_repetition`` passes) per z plane, the other
-        galvo at its origin.
+        along ``axis``, one line per z plane, the other galvo at its origin.
         The piezo ramps slowly and continuously through the planes (it passes
-        each plane's z in the middle of that plane's passes), so there is no
+        each plane's z in the middle of that plane's line), so there is no
         step-and-settle per plane; a frame lead-in brings it back smoothly to
         the first plane. Frames take tens of ms instead of seconds.
 
@@ -458,11 +439,9 @@ class TriggerSequence:
             n_pixels, n_lines, px, py, vx, vy = orig
             g.set_params(sample_rate_hz=None, start_s=(px, py), pixel_s=(vx, vy), pixels_lines=(n_pixels, n_lines),
                          t_ramp_us=orig_t[0], t_flyback_us=orig_t[1], t_settle_us=orig_t[2])
-        rep = self._n_line_rep()
-        fast, gate = np.tile(fast, rep), np.tile(gate, rep)  # one plane: all passes of its line
         L = fast.size
         on = np.flatnonzero(gate)
-        mid = 0.5 * (on[0] + on[-1])  # middle of the read pixels within a plane
+        mid = 0.5 * (on[0] + on[-1])  # middle of the read pixels within a line
         # piezo: a continuous ramp through the planes, at plane k's z in the middle of line k
         t = np.arange(nz * L, dtype=float)
         z_ramp = np.interp(t, mid + L * np.arange(nz), z_v) if nz > 1 else np.full(t.size, z_v[0])
@@ -540,20 +519,15 @@ class TriggerSequence:
         settle = max(self._galvo_tau_samples(self.resolft_line_settle_tau),
                      int(round(self.section_piezo_settle_s * sr)))
         pad = n_move + settle
-        # between two passes of a line (line repetition) z stays: galvo flyback and settling only
-        rep = self._n_line_rep()
-        fly_rep = np.r_[fly, np.full(self._galvo_tau_samples(self.resolft_line_settle_tau), lat[0])]
-        r_pad = fly_rep.size
         fly = np.r_[fly, np.full(pad - fly.size, lat[0])]
-        n_plane = rep * nx * cyc + (rep - 1) * r_pad  # samples of one plane before the move to the next
         ramp = 0.5 * (1 - np.cos(np.pi * (np.arange(1, n_piezo + 1) / n_piezo)))  # smooth 0 -> 1
         lat_seq, z_seq = [], []
         for k in range(nz):
-            lat_seq += [line, fly_rep] * (rep - 1) + [line, fly]
+            lat_seq += [line, fly]
             z_next = z_v[k + 1] if k + 1 < nz else z_v[k]
-            z_line = np.full(n_plane + pad, z_v[k])
-            z_line[n_plane:n_plane + n_piezo] = z_v[k] + (z_next - z_v[k]) * ramp
-            z_line[n_plane + n_piezo:] = z_next
+            z_line = np.full(nx * cyc + pad, z_v[k])
+            z_line[nx * cyc:nx * cyc + n_piezo] = z_v[k] + (z_next - z_v[k]) * ramp
+            z_line[nx * cyc + n_piezo:] = z_next
             z_seq.append(z_line)
         # frame lead-in: piezo back from the last plane to the first (at the same speed as
         # the plane-to-plane moves, so it takes longer for a larger range), galvo on the first pixel
@@ -568,16 +542,14 @@ class TriggerSequence:
         galvo = [lat_seq, hold] if axis == 0 else [hold, lat_seq]
         galvo = self._galvo_out(convert_list(galvo, self.galvo_fast_axis))
         analog = np.vstack((galvo, z_seq))
-        line_d, line_g = np.tile(dtr_c, nx), np.tile(gates_c, nx)
-        line_d, line_g = (np.hstack([np.pad(a, ((0, 0), (0, r_pad)))] * (rep - 1) + [np.pad(a, ((0, 0), (0, pad)))])
-                          for a in (line_d, line_g))
+        line_d = np.pad(np.tile(dtr_c, nx), ((0, 0), (0, pad)))
+        line_g = np.pad(np.tile(gates_c, nx), ((0, 0), (0, pad)))
         digital_triggers = np.pad(np.tile(line_d, nz), ((0, 0), (lead, 0)))
         gates = np.pad(np.tile(line_g, nz), ((0, 0), (lead, 0)))
         name = "X" if axis == 0 else "Y"
         self._set_scan_geometry(nz, nx, pad, lead,
                                 axes=(self._lateral_axis(lat, axis), z_v * self.piezo_conv_factor,
-                                      f"{name} Position", "V" if self.scan_corrector is None else "um", "Z", "um"),
-                                repeat_pad=r_pad)
+                                      f"{name} Position", "V" if self.scan_corrector is None else "um", "Z", "um"))
         return digital_triggers, analog, dig_chs, [0, 1, 2], nx * nz, gates, dwl
 
     def _frame_lead_in(self, x0, y0, x1, y1, hold):
@@ -608,8 +580,7 @@ class TriggerSequence:
         if len(gv_chs) == 0:
             raise Exception("Error: zero piezo scan step")
         galvo_sequences = [np.empty((0,)) for _ in range(len(gv_chs))]
-        galvo_sequences[0], galvo_sequences[1], gate_ttl = self.galvo.build_scan(*self._point_scan_lag_samples(),
-                                                                                 line_repeat=self._n_line_rep())
+        galvo_sequences[0], galvo_sequences[1], gate_ttl = self.galvo.build_scan(*self._point_scan_lag_samples())
         digital_channels = list(lasers) + [self.APD_CH]
         digital_triggers = np.array([gate_ttl for _ in digital_channels])
         gates = np.array([gate_ttl, gate_ttl])
@@ -638,8 +609,7 @@ class TriggerSequence:
                 pixel_s = (self.dot_steps[1], self.dot_steps[0])
             self.galvo.set_params(sample_rate_hz=None, start_s=start_s, pixel_s=pixel_s,
                                   pixels_lines=(n_scan, 1), t_ramp_us=None, t_flyback_us=None, t_settle_us=None)
-            fast_axis, slow_axis, gate_ttl = self.galvo.build_scan(*self._point_scan_lag_samples(),
-                                                                    line_repeat=self._n_line_rep())
+            fast_axis, slow_axis, gate_ttl = self.galvo.build_scan(*self._point_scan_lag_samples())
             # Y scan: the fast axis drove the Y mirror, swap back to (X, Y)
             galvo_seqs = np.array([fast_axis, slow_axis] if scan_axis == 0 else [slow_axis, fast_axis])
         finally:

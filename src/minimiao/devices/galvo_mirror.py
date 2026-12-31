@@ -655,7 +655,7 @@ class GalvoWaveform:
                 + "\n".join(f"  [{i + 1}] {e}" for i, e in enumerate(errors))
             )
 
-    def build_scan(self, run_in_samps: int = 0, lag_samps: int = 0, line_repeat: int = 1):
+    def build_scan(self, run_in_samps: int = 0, lag_samps: int = 0):
         """
         Raster waveforms: per line a ramp up to scan speed, the constant-speed
         scan (one sample per pixel), and the flyback.
@@ -666,15 +666,11 @@ class GalvoWaveform:
         ``lag_samps`` reads every pixel that many samples later (the command runs
         on for the same time), so the mirror is on the pixel when it is read.
         Both 0 gives the plain waveform. The gate keeps one sample per pixel.
-
-        ``line_repeat``: every line is scanned this many times in a row; the slow
-        axis steps to the next line in the flyback of the last pass.
         """
         sr = self.sample_rate_hz
         dt = 1.0 / sr
         dt_us = dt * 1e6
         run_in_samps, lag_samps = max(int(run_in_samps), 0), max(int(lag_samps), 0)
-        line_repeat = max(int(line_repeat), 1)
 
         ramp_samps = int(np.ceil(self.t_ramp_us * 1e-6 * sr))
         scan_samps = int(self.n_pixels)  # one sample per pixel (t_scan_us * sr can round up)
@@ -709,17 +705,17 @@ class GalvoWaveform:
             raise ValueError("Cannot fit the line flyback within the galvo limits")
         back_curve = ramp_curve[0] + back_curve
         one_period_x = np.hstack((ramp_curve, scan_curve, back_curve))
-        fast_axis = np.tile(one_period_x, self.n_lines * line_repeat)
+        fast_axis = np.tile(one_period_x, self.n_lines)
 
         step_curve, vel, acc = self.get_trajectory(back_t, p0=self.pixel_vy, v0=0)
-        one_period_y = np.hstack((np.zeros(line_repeat * one_period_x.size - back_samps), step_curve[::-1]))
+        one_period_y = np.hstack((np.zeros(ramp_samps + run_in_samps + scan_samps + lag_samps), step_curve[::-1]))
         slow_axis = (one_period_y + self.pixel_vy * np.arange(self.n_lines)[:, None]).ravel()
         back_curve, vel, acc = self.get_trajectory(back_t, p0=slow_axis[-back_samps], v0=0)
         slow_axis[-back_samps:] = back_curve
         slow_axis += self.pixel_sy
 
         gate = np.hstack((np.zeros(ramp_samps + lead), np.ones(scan_samps), np.zeros(back_samps)))
-        gate_ttl = np.tile(gate, self.n_lines * line_repeat)
+        gate_ttl = np.tile(gate, self.n_lines)
 
         return fast_axis, slow_axis, gate_ttl
 

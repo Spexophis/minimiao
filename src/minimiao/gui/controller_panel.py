@@ -134,7 +134,6 @@ class ControlPanel(QWidget):
         self.QDoubleSpinBox_galvo_offset_x = cw.DoubleSpinBoxWidget(-10, 10, 0.0001, 5, 0.0)
         self.QDoubleSpinBox_galvo_offset_y = cw.DoubleSpinBoxWidget(-10, 10, 0.0001, 5, 0.0)
         self.QSpinBox_galvo_fast_axis = cw.SpinBoxWidget(0, 1, 1, 0)
-        self.QSpinBox_line_repetition = cw.SpinBoxWidget(1, 100, 1, 1)
         self.QLabel_confocal_timing = cw.LabelWidget(str(''))  # time per confocal frame
         self.QLabel_resolft_timing = cw.LabelWidget(str(''))  # time per RESOLFT frame
         self.QDoubleSpinBox_grid_pitch = cw.DoubleSpinBoxWidget(0.1, 1000, 0.1, 2, 10.0)
@@ -156,7 +155,6 @@ class ControlPanel(QWidget):
             (self.QLabel_galvo_step, self.QDoubleSpinBox_dot_step_x, self.QDoubleSpinBox_dot_step_y),
             (self.QLabel_galvo_offset, self.QDoubleSpinBox_galvo_offset_x, self.QDoubleSpinBox_galvo_offset_y),
             (cw.LabelWidget(str('Fast Axis')), self.QSpinBox_galvo_fast_axis, None),
-            (cw.LabelWidget(str('Line Repetition')), self.QSpinBox_line_repetition, None),
             (cw.LabelWidget(str('Confocal Frame')), self.QLabel_confocal_timing, None),
             (cw.LabelWidget(str('RESOLFT Frame')), self.QLabel_resolft_timing, None),
             (cw.LabelWidget(str('Grid Pitch / um')), self.QDoubleSpinBox_grid_pitch, self.QPushButton_scan_calibrate),
@@ -336,7 +334,7 @@ class ControlPanel(QWidget):
         self.QPushButton_use_scan_calibration.toggled.connect(self.Signal_scan_calibration_use.emit)
         # scan readouts follow every value they depend on
         for box in [b for b, _, _ in self._galvo_boxes()] + [
-                self.QSpinBox_daq_sample_rate, self.QSpinBox_line_repetition,
+                self.QSpinBox_daq_sample_rate,
                 self.QDoubleSpinBox_ttl_start_on_405, self.QDoubleSpinBox_ttl_stop_on_405,
                 self.QDoubleSpinBox_ttl_start_off_488, self.QDoubleSpinBox_ttl_stop_off_488,
                 self.QDoubleSpinBox_ttl_start_read_488, self.QDoubleSpinBox_ttl_stop_read_488,
@@ -495,22 +493,20 @@ class ControlPanel(QWidget):
             times = fn(ranges=sizes, steps=steps, sample_rate=sr)  # the scan generator's automatic times
             ramp, fly, step_us, ret = times["ramp"], times["flyback"], times["step"], times["return"]
             dwell = 1e6 / sr
-            rep = self.get_line_repetition()
-            each = "" if rep == 1 else f", each line {rep} x"
             line = ramp + (c["run_in_tau"] + c["lag_tau"]) * tau + nx * dwell + fly
-            self.QLabel_confocal_timing.setText(self._fmt_time(ny * rep * line))
+            self.QLabel_confocal_timing.setText(self._fmt_time(ny * line))
             self.QLabel_confocal_timing.setToolTip(f"{nx} x {ny} px, {dwell:.3g} us per pixel (one DAQ sample), "
-                                                   f"line {self._fmt_time(line)}{each}; galvo ramp {ramp} us, "
+                                                   f"line {self._fmt_time(line)}; galvo ramp {ramp} us, "
                                                    f"flyback {fly} us (automatic)")
             _, ends = self.get_digital_parameters()
             chs = self.get_lasers() + [c["apd_ch"]]  # the PMT uses the APD window
             ttl = max(ends[ch] for ch in chs) * 1e6
             cycle = c["pixel_settle_tau"] * tau + ttl + step_us
             line_r = nx * cycle + max(ret - step_us, 0) + c["line_settle_tau"] * tau
-            self.QLabel_resolft_timing.setText(self._fmt_time(ny * rep * line_r))
+            self.QLabel_resolft_timing.setText(self._fmt_time(ny * line_r))
             self.QLabel_resolft_timing.setToolTip(f"{nx} x {ny} px, {self._fmt_time(cycle)} per pixel "
                                                   f"(trigger cycle of the selected lasers + step), "
-                                                  f"line {self._fmt_time(line_r)}{each}; galvo pixel step {step_us} us, "
+                                                  f"line {self._fmt_time(line_r)}; galvo pixel step {step_us} us, "
                                                   f"line return {ret} us (automatic)")
         except Exception as e:
             self.QLabel_confocal_timing.setText("")
@@ -525,8 +521,6 @@ class ControlPanel(QWidget):
             self.QLabel_galvo_step: "Pixel size. Confocal: distance per DAQ sample; RESOLFT: galvo step.",
             self.QLabel_galvo_offset: "RESOLFT: X shift growing line by line, Y shift growing along each line "
                                       "(manual skew / drift correction).",
-            self.QSpinBox_line_repetition: "Every line is scanned this many times (all scans). The image is the "
-                                           "average; the saved photon counts keep every pass.",
             self.QPushButton_scan_calibrate: "One confocal frame of a square grid (raw volts, Fast Axis 0), then the "
                                              "fit. Calibrate over the largest field you image.",
         }
@@ -554,10 +548,6 @@ class ControlPanel(QWidget):
 
     def get_galvo_fast_axis(self):
         return self.QSpinBox_galvo_fast_axis.value()
-
-    def get_line_repetition(self):
-        """Passes per scan line; the image is their average."""
-        return self.QSpinBox_line_repetition.value()
 
     def get_galvo_scan_parameters(self):
         galvo_positions = self.get_galvo_positions()
