@@ -263,26 +263,9 @@ class ControlPanel(QWidget):
         mcl_piezo_scroll_layout.addWidget(self.QDoubleSpinBox_pid_ki, 19, 1)
         mcl_piezo_scroll_layout.addWidget(self.QDoubleSpinBox_pid_kd, 19, 2)
 
-        self.QDoubleSpinBox_galvo_x = cw.DoubleSpinBoxWidget(-10, 10, 0.020, 3, -1.600)
-        self.QDoubleSpinBox_galvo_range_x = cw.DoubleSpinBoxWidget(0, 10, 0.001, 4, 0.6)
-        self.QDoubleSpinBox_galvo_step_x = cw.DoubleSpinBoxWidget(0, 10, 0.001, 4, 0.0)
-        self.QDoubleSpinBox_galvo_y = cw.DoubleSpinBoxWidget(-10, 10, 0.020, 3, 0.000)
-        self.QDoubleSpinBox_galvo_range_y = cw.DoubleSpinBoxWidget(0, 10, 0.001, 4, 0.6)
-        self.QDoubleSpinBox_galvo_step_y = cw.DoubleSpinBoxWidget(0, 10, 0.001, 4, 0.0)
-
-        galvo_scroll_layout.addRow(cw.LabelWidget(str('ScannerMax Galvo')))
-        galvo_scroll_layout.addRow(cw.FrameWidget())
-        galvo_scroll_layout.addRow(cw.LabelWidget(str('Position X / V')), self.QDoubleSpinBox_galvo_x)
-        galvo_scroll_layout.addRow(cw.LabelWidget(str('Scan Range X / V')), self.QDoubleSpinBox_galvo_range_x)
-        galvo_scroll_layout.addRow(cw.LabelWidget(str('Scan Step X / V')), self.QDoubleSpinBox_galvo_step_x)
-        galvo_scroll_layout.addRow(cw.LabelWidget(str('Position Y / V')), self.QDoubleSpinBox_galvo_y)
-        galvo_scroll_layout.addRow(cw.LabelWidget(str('Scan Range Y / V')), self.QDoubleSpinBox_galvo_range_y)
-        galvo_scroll_layout.addRow(cw.LabelWidget(str('Scan Step Y / V')), self.QDoubleSpinBox_galvo_step_y)
-
         group_layout = QHBoxLayout(group)
         group_layout.addWidget(mad_deck_scroll_area)
         group_layout.addWidget(mcl_piezo_scroll_area)
-        group_layout.addWidget(galvo_scroll_area)
         group.setLayout(group_layout)
         return group
 

@@ -15,10 +15,6 @@ class TriggerSequence:
         # daq
         self.sample_rate = sample_rate  # Hz
         self.galvo = galvo
-        # digital triggers
-        digital_starts = [0.00000, 0.0003, 0.0003, 0.00025, 0.00025, 0.0009]
-        digital_ends = [0.00200, 0.0008, 0.0008, 0.003, 0.003, 0.001]
-        self.update_digital_parameters(digital_starts, digital_ends)
         # piezo scanner
         self.piezo_conv_factors = [10., 10., 10.]
         self.piezo_steps = [0.032, 0.032, 0.16]
@@ -38,19 +34,7 @@ class TriggerSequence:
         self.piezo_scan_positions = [start + step * np.arange(ns) for start, step, ns in
                                      zip(self.piezo_starts, self.piezo_steps, self.piezo_scan_pos)]
         self.piezo_scan_dlt = 0.25  # s
-        # galvo scanner
-        self.galvo_origins = [0.0, -0.1]  # V
-        self.galvo_ranges = [0.1, 0.2]  # V
-        self.galvo_starts = [o_ - r_ / 2 for (o_, r_) in zip(self.galvo_origins, self.galvo_ranges)]
-        self.galvo_stops = [o_ + r_ / 2 for (o_, r_) in zip(self.galvo_origins, self.galvo_ranges)]
-        self.galvo_steps = [0.00, 0.00]  # volts
-        self.galvo_pos = [galvo_positions(_start, _stop, _step) for (_start, _stop, _step) in
-                          zip(self.galvo_starts, self.galvo_stops, self.galvo_steps)]
-        self.galvo_scan_pos = [dps.size for dps in self.galvo_pos]
-        self.galvo_lead_samples = 0  # ramp before the first 405 pulse, see start_with_ramp()
         # phase retarder
-        self.phase_retards = np.array([[1.9, 0.96, 0.7, 0.58, 0.52, 0.46], [0.37, 0.37, 0.37, 0.37, 0.37, 0.37]])
-        # self.phase_retards = np.array([[1.8, 0.99, 0.73, 0.59, 0.52, 0.47], [1.8, 0.99, 0.73, 0.59, 0.52, 0.47]])
         self.phase_settle_time = 0.032  # ~32 ms
         self.phase_settle_samples = round(self.phase_settle_time * self.sample_rate)
         # TTL
@@ -88,12 +72,33 @@ class TriggerSequence:
         self.standby_samples = int(np.ceil(self.standby_time * self.sample_rate))
         self.frame_time = 0.05  # s
         self.frame_samples = int(np.ceil(self.frame_time * self.sample_rate))
-        # motor
-        self.motor_jog = 15.0  # deg
-        self.motor_jog_pulse = 0.001
-        self.motor_jog_samples = int(np.ceil(self.motor_jog_pulse * self.sample_rate))
-        self.motor_rot_time = 0.1 + self.motor_jog_pulse * 8
-        self.motor_rot_samples = int(np.ceil(self.motor_rot_time * self.sample_rate))
+        #
+        self.widefield_retards = (1.9, 0.37)  # V, held for the whole acquisition (first column of phase_retards)
+        self.widefield_light_times = {"A": 1.0e-3, "B": 2.0e-3, "C": 5.0e-3, "D": 10.0e-3}  # s, light per frame
+        self.widefield_dark_time = 310.72e-6  # s, frame total minus light
+        self.widefield_gap_time = 100e-6  # s, from the end of an image to the next trigger, so none comes too early
+        # sim
+        self.lsim_phases = 3
+        # Retarder voltages, one column per angle: 12, 72, 132 deg.
+        # NOT CALIBRATED: rough guesses read between the values in phase_retards, assuming those
+        # five columns are for 12, 48, 84, 120 and 156 deg. Measure these three angles.
+        self.lsim_phase_retards = np.array([[1.9, 0.77, 0.56], [0.37, 0.37, 0.37]])
+        self.lsim_light_times = {"A": 1.0e-3, "B": 2.0e-3, "C": 5.0e-3, "D": 10.0e-3}  # s, light per frame
+        self.lsim_dark_time = 310.72e-6  # s, frame total minus light
+        self.lsim_gap_time = 100e-6  # s, from the end of an image to the next trigger, so none comes too early
+        # nlsim
+        self.nlsim_phases = 8
+        self.nlsim_phase_retards = np.array([[1.9, 0.96, 0.7, 0.58, 0.52], [0.37, 0.37, 0.37, 0.37, 0.37]])
+        self.nlsim_light_times = {"A": 1.0e-3, "B": 2.0e-3, "C": 5.0e-3, "D": 10.0e-3}  # s, light per frame
+        self.nlsim_dark_time = 310.72e-6  # s, frame total minus light
+        self.nlsim_images = {"reset": 2, "on": 1, "off": 1, "read": 1}  # images per step, in SLM order
+        # step: (sequence, +/- pairs per image). Must match the running order loaded on the SLM.
+        self.nlsim_proteins = {
+            "rsegfp2": {"reset": ("A", 1), "on": ("A", 1), "off": ("C", 1), "read": ("A", 1)},
+            "dronpa2": {"reset": ("C", 1), "on": ("A", 1), "off": ("C", 1), "read": ("A", 1)},
+            "skylanns": {"reset": ("B", 1), "on": ("A", 1), "off": ("C", 1), "read": ("B", 1)}}
+        self.nlsim_delays = {"reset": 0.0, "on": 0.0, "off": 0.0, "read": 0.0}  # s, extra delay after a step
+        self.nlsim_gap_time = 100e-6  # s, from the end of an image to the next trigger, so none comes too early
 
     def update_sampling_rate(self, sample_rate=None):
         """Set the sample rate and convert every stored time to samples again."""
@@ -107,15 +112,12 @@ class TriggerSequence:
         self.slm_sw_total_samples = round(self.slm_sw_total_time * self.sample_rate)
         self.slm_sw_end_samples = round(self.slm_sw_end_time * self.sample_rate)
         self.slm_sw_on_samples = round(self.slm_sw_on_time * self.sample_rate)
-        self.motor_jog_samples = int(np.ceil(self.motor_jog_pulse * self.sample_rate))
-        self.motor_rot_samples = int(np.ceil(self.motor_rot_time * self.sample_rate))
         self.update_slm_parameters(total_time=self.slm_total_time, start_time=self.slm_start_time,
                                    on_time=self.slm_on_time, end_time=self.slm_end_time,
                                    delay_time=self.slm_delay_time)
         self.update_camera_parameters(initial_time=self.initial_time, exposure_time=self.exposure_time,
                                       standby_time=self.standby_time, frame_rate=1 / self.frame_time,
                                       interval_time=self.interval_time, transfer_time=self.transfer_time)
-        self.update_digital_parameters(self.digital_start_times, self.digital_end_times)
 
     def update_piezo_scan_parameters(self, piezo_ranges=None, piezo_steps=None, piezo_positions=None,
                                      piezo_return_time=None, piezo_scan_dlt=None):
@@ -147,28 +149,6 @@ class TriggerSequence:
                 setattr(self, attr, value)
             self.logg.info("Piezo scanning parameters reverted to original values.")
             return
-
-    def update_galvo_scan_parameters(self, origins=None, ranges=None, steps=None):
-        """The times of the scan follow from the range and the DO#0 pulse, see generate_galvo_scan()."""
-        if origins is not None:
-            self.galvo_origins = origins
-        if ranges is not None:
-            self.galvo_ranges = ranges
-        if steps is not None:
-            self.galvo_steps = steps
-        self.galvo_starts = [o_ - r_ / 2 for (o_, r_) in zip(self.galvo_origins, self.galvo_ranges)]
-        self.galvo_stops = [o_ + r_ / 2 for (o_, r_) in zip(self.galvo_origins, self.galvo_ranges)]
-        self.galvo_pos = [galvo_positions(_start, _stop, _step) for (_start, _stop, _step) in
-                          zip(self.galvo_starts, self.galvo_stops, self.galvo_steps)]
-        self.galvo_scan_pos = [dps.size for dps in self.galvo_pos]
-
-    def update_digital_parameters(self, digital_starts=None, digital_ends=None):
-        if digital_starts is not None:
-            self.digital_start_times = list(digital_starts)  # s
-            self.digital_starts = [int(digital_start * self.sample_rate) for digital_start in digital_starts]
-        if digital_ends is not None:
-            self.digital_end_times = list(digital_ends)  # s
-            self.digital_ends = [int(digital_end * self.sample_rate) for digital_end in digital_ends]
 
     def update_camera_parameters(self, initial_time=None, exposure_time=None, standby_time=None, frame_rate=None,
                                  interval_time=None, transfer_time=None):
@@ -208,35 +188,17 @@ class TriggerSequence:
             self.slm_delay_time = delay_time
             self.slm_delay_samples = round(self.slm_delay_time * self.sample_rate)
 
-    def generate_digital_triggers(self, lasers, camera):
-        digital_triggers, digital_channels, analog_triggers, analog_channels = self._widefield_cycle()
-        digital_triggers, analog_triggers = self.start_with_ramp(digital_triggers, analog_triggers)
-        return digital_triggers, digital_channels, analog_triggers, analog_channels
-
-    def start_with_ramp(self, *sequences):
-        """
-        Start the sequences with the galvo ramp instead of the 405 pulse, so that the first scan has its ramp too:
-        everything moves later by the ramp time, and the idle end of the sequence, where the ramp was, comes first.
-        The length and the timing between the signals do not change. Without a galvo scan nothing moves.
-        """
-        return [None if seq is None else np.roll(seq, self.galvo_lead_samples, axis=-1) for seq in sequences]
-
-    def _widefield_cycle(self):
-        digital_channels = [0, 2, 3, 4]  # 405, SLM, Revealer (line4), Hamamatsu (line5)
-        act_samples = self.digital_ends[0] - self.digital_starts[0]
-        self.cycle_samples = act_samples + self.interval_samples + self.slm_total_samples + max(self.transfer_samples, self.standby_samples)
+    def generate_digital_triggers(self):
+        digital_channels = [0, 1]  # SLM, Camera
+        self.cycle_samples = self.slm_total_samples + max(self.transfer_samples, self.standby_samples)
         self.cycle_time = self.cycle_samples / self.sample_rate
-        digital_triggers = np.zeros((4, self.cycle_samples), dtype=np.uint8)
-        if act_samples > 0:
-            digital_triggers[0, :act_samples] = 1
-        digital_triggers[1, act_samples + self.interval_samples:act_samples + self.interval_samples + self.trigger_pulse_samples] = 1
-        digital_triggers[2, act_samples + self.interval_samples:act_samples + self.interval_samples + self.trigger_pulse_samples] = 1
-        digital_triggers[3] = digital_triggers[2]
-        analog_triggers, analog_channels = self.generate_galvo_triggers(digital_triggers[0])
-        return digital_triggers, digital_channels, analog_triggers, analog_channels
+        digital_triggers = np.zeros((2, self.cycle_samples), dtype=np.uint8)
+        digital_triggers[0, :self.interval_samples + self.trigger_pulse_samples] = 1
+        digital_triggers[1, :self.interval_samples + self.trigger_pulse_samples] = 1
+        return digital_triggers, digital_channels
 
     def generate_widefield_scan(self, n):
-        digital_triggers, digital_channels, galvo_triggers, galvo_channels = self._widefield_cycle()
+        digital_triggers, digital_channels = self.generate_digital_triggers()
         nz = self.piezo_scan_pos[2]
         cycle = digital_triggers.shape[1]
         exposure_start = int(np.flatnonzero(digital_triggers[1])[0])
@@ -245,153 +207,192 @@ class TriggerSequence:
         digital_plane = np.pad(np.tile(digital_triggers, (1, n)), ((0, 0), (0, pad)), mode="constant")
         plane_samples = digital_plane.shape[1]
         digital_triggers = np.tile(digital_plane, (1, nz))
-        if galvo_triggers is not None:
-            # from the padded plane, so that the ramp ends right where the next plane starts
-            galvo_triggers = np.tile(self.generate_galvo_scan(digital_plane[0]), (1, nz))
         piezo_triggers = np.repeat(self.piezo_scan_positions[2], plane_samples)
         piezo_triggers = shift_array(piezo_triggers, dead_after + pad, fill=piezo_triggers[0], direction="backward")
         piezo_channels = [2]
-        digital_triggers, galvo_triggers, piezo_triggers = self.start_with_ramp(digital_triggers, galvo_triggers,
-                                                                                piezo_triggers)
-        return digital_triggers, digital_channels, galvo_triggers, galvo_channels, piezo_triggers, piezo_channels, nz
+        return digital_triggers, digital_channels, piezo_triggers, piezo_channels, nz
 
-    def add_polarization_rotation(self, digital_triggers, nang):
+    def generate_widefield_triggers(self, sequence="C", images=1):
+        """Waveforms of widefield images, for SLM sequence "A", "B", "C" or "D".
+
+        Light per image is 2, 4, 10 or 20 ms (the + and - frames are both lit).
+
+        Returns
+            digital:  dict of 0/1 arrays, "slm" and "camera". Stack them in the order of
+                      your DAQ lines, for example np.stack([digital["camera"], digital["slm"]])
+            retarder: widefield_retards as constant voltages, shape (2, samples)
+            timing:   exposure_time, raw_image_time and total_time in s, and the number of frames
+
+        The camera line is high for the whole exposure: it rises initial_time before the
+        light starts and falls when it ends, then stays low for at least transfer_time.
+        exposure_time, frame_time and slm_total_time are not used.
         """
-        Repeat the triggers of one angle for every angle, with the voltages of both phase retarders (Dev1 AO 2, 3).
-        The voltages change phase_settle_time before the next angle starts, and end on those of the first angle.
+        if sequence not in self.widefield_light_times:
+            raise ValueError(f"sequence must be one of {list(self.widefield_light_times)}")
+        if images < 1:
+            raise ValueError("images must be at least 1")
+        rate = self.sample_rate
+        light = self.widefield_light_times[sequence]
+        frame = light + self.widefield_dark_time
+        light_start = self.slm_delay_time + self.slm_start_time  # after a trigger
+
+        # times within one raw image; the trigger waits if the camera has to open before it
+        trigger = max(0.0, self.initial_time - light_start)
+        camera_on = trigger + light_start - self.initial_time
+        camera_off = trigger + light_start + frame + light  # end of the light in the - frame
+        trigger, camera_on, camera_off = (int(np.ceil(t * rate)) for t in (trigger, camera_on, camera_off))
+        # the next raw image waits for the SLM and for the camera transfer
+        slm_samples = int(np.ceil((self.slm_delay_time + 2 * frame + self.widefield_gap_time) * rate))
+        period_samples = max(slm_samples, camera_off - camera_on + self.transfer_samples)
+        total_samples = images * period_samples + 1  # ends with both lines low
+
+        digital = {name: np.zeros(total_samples, dtype=np.uint8) for name in ("slm", "camera")}
+        for first in range(0, images * period_samples, period_samples):
+            digital["slm"][first + trigger:first + trigger + self.trigger_pulse_samples] = 1
+            digital["camera"][first + camera_on:first + camera_off] = 1
+
+        retarder = np.repeat(np.array(self.widefield_retards)[:, None], total_samples, axis=1)
+        timing = {"exposure_time": (camera_off - camera_on) / rate, "raw_image_time": period_samples / rate,
+                  "total_time": total_samples / rate, "frames": images}
+        return digital, retarder, timing
+
+    def generate_sim_triggers(self, sequence="C"):
+        """Waveforms of one linear SIM set, for SLM sequence "A", "B", "C" or "D".
+
+        Light per image is 2, 4, 10 or 20 ms (the + and - frames are both lit).
+
+        Returns
+            digital:  dict of 0/1 arrays, "slm" and "camera". Stack them in the order of
+                      your DAQ lines, for example np.stack([digital["camera"], digital["slm"]])
+            retarder: lsim_phase_retards as voltages, shape (2, samples), one column per angle
+            timing:   exposure_time, raw_image_time and total_time in s, and the number of frames
+
+        The camera line is high for the whole exposure: it rises initial_time before the
+        light starts and falls when it ends, then stays low for at least transfer_time.
+        exposure_time, frame_time and slm_total_time are not used.
         """
-        if nang == 2:
-            angs = [0, 3]
-        elif nang == 3:
-            angs = [0, 2, 4]
-        elif nang == 6:
-            angs = [0, 1, 2, 3, 4, 5]
-        else:
-            angs = [0] * nang
-        offset_samples = max(0, self.phase_settle_samples - self.standby_samples)
-        digital_triggers = np.pad(digital_triggers, ((0, 0), (0, offset_samples)), mode='edge')
-        galvo_triggers, _ = self.generate_galvo_triggers(digital_triggers[0])
-        retard_triggers = np.repeat(self.phase_retards[:, angs], digital_triggers.shape[1], axis=1)
-        retard_triggers = np.stack([shift_array(row, self.phase_settle_samples, fill=row[0], direction="backward")
-                                    for row in retard_triggers])
-        digital_triggers = np.tile(digital_triggers, (1, nang))
-        if galvo_triggers is None:  # no 405 pulse, the galvo does not scan
-            return digital_triggers, retard_triggers, [2, 3]
-        galvo_triggers = np.tile(galvo_triggers, (1, nang))
-        return digital_triggers, np.vstack((galvo_triggers, retard_triggers)), [0, 1, 2, 3]
+        if sequence not in self.lsim_light_times:
+            raise ValueError(f"sequence must be one of {list(self.lsim_light_times)}")
+        rate = self.sample_rate
+        light = self.lsim_light_times[sequence]
+        frame = light + self.lsim_dark_time
+        light_start = self.slm_delay_time + self.slm_start_time  # after a trigger
 
-    def generate_sim_triggers(self, nang=3 , nph=6, rot=True):
-        act_samples = self.digital_ends[0] - self.digital_starts[0]
-        self.cycle_samples = act_samples + self.interval_samples + self.slm_total_samples + max(self.transfer_samples, self.standby_samples)
-        self.cycle_time = self.cycle_samples / self.sample_rate
-        digital_triggers = np.zeros((4, self.cycle_samples), dtype=np.uint8)
-        if act_samples > 0:
-            digital_triggers[0, :act_samples] = 1
-        digital_triggers[1, act_samples + self.interval_samples:act_samples + self.interval_samples + self.trigger_pulse_samples] = 1
-        digital_triggers[2, act_samples + self.interval_samples:act_samples + self.interval_samples + self.trigger_pulse_samples] = 1
-        digital_triggers[3] = digital_triggers[2]
-        digital_triggers = np.tile(digital_triggers, (1, nph))
-        digital_channels = [0, 2, 3, 4]  # 405, SLM, Revealer (line4), Hamamatsu (line5)
-        if rot:
-            digital_triggers, analog_triggers, analog_channels = self.add_polarization_rotation(digital_triggers, nang)
-        else:
-            analog_triggers, analog_channels = self.generate_galvo_triggers(digital_triggers[0])
-        digital_triggers, analog_triggers = self.start_with_ramp(digital_triggers, analog_triggers)
-        return digital_triggers, digital_channels, analog_triggers, analog_channels
+        # times within one raw image; the trigger waits if the camera has to open before it
+        trigger = max(0.0, self.initial_time - light_start)
+        camera_on = trigger + light_start - self.initial_time
+        camera_off = trigger + light_start + frame + light  # end of the light in the - frame
+        trigger, camera_on, camera_off = (int(np.ceil(t * rate)) for t in (trigger, camera_on, camera_off))
+        # the next raw image waits for the SLM and for the camera transfer
+        slm_samples = int(np.ceil((self.slm_delay_time + 2 * frame + self.lsim_gap_time) * rate))
+        period_samples = max(slm_samples, camera_off - camera_on + self.transfer_samples)
 
-    def generate_sim_scan(self, nang=3 , nph=6, rot=True):
+        # first sample of every raw image, and of every retarder voltage
+        starts, switches = [], []
+        start = switch = 0
+        for _ in range(self.lsim_phase_retards.shape[1]):
+            switches.append(switch)
+            start = max(start, switch + self.phase_settle_samples)
+            for _ in range(self.lsim_phases):
+                starts.append(start)
+                start += period_samples
+            switch = starts[-1] + camera_off  # light has ended
+        total_samples = start + 1  # ends with both lines low
+
+        digital = {name: np.zeros(total_samples, dtype=np.uint8) for name in ("slm", "camera")}
+        for first in starts:
+            digital["slm"][first + trigger:first + trigger + self.trigger_pulse_samples] = 1
+            digital["camera"][first + camera_on:first + camera_off] = 1
+
+        retarder = np.repeat(self.lsim_phase_retards, np.diff(switches + [total_samples]), axis=1)
+        timing = {"exposure_time": (camera_off - camera_on) / rate, "raw_image_time": period_samples / rate,
+                  "total_time": total_samples / rate, "frames": len(starts)}
+        return digital, retarder, timing
+
+    def generate_sim_scan(self, nang=3, nph=6, rot=True):
         digital_triggers, digital_channels, analog_triggers, analog_channels = self.generate_sim_triggers(nang, nph, rot)
         pos = self.piezo_scan_pos[2]
         if analog_triggers is not None:
             piezo_sequence = np.repeat(self.piezo_scan_positions[2], digital_triggers.shape[1])
-            piezo_sequence = shift_array(piezo_sequence, self.return_samples, fill=piezo_sequence[0], direction="backward")
+            piezo_sequence = shift_array(piezo_sequence, self.return_samples, fill=piezo_sequence[0],
+                                         direction="backward")
             analog_triggers = np.tile(analog_triggers, self.piezo_scan_pos[2])
             analog_triggers = np.concatenate((analog_triggers, piezo_sequence), axis=1)
             analog_channels.append(2)
         else:
             analog_channels = [2]
             analog_triggers = np.repeat(self.piezo_scan_positions[2], digital_triggers.shape[1])
-            analog_triggers = shift_array(analog_triggers, self.return_samples, fill=analog_triggers[0], direction="backward")
+            analog_triggers = shift_array(analog_triggers, self.return_samples, fill=analog_triggers[0],
+                                          direction="backward")
             digital_triggers = np.tile(digital_triggers, self.piezo_scan_pos[2])
         return digital_triggers, digital_channels, analog_triggers, analog_channels, pos
 
-    def generate_nlsim_triggers(self, nang=3 , nph=6, off=0, rot=True):
-        if off == 0:
-            self.slm_sw_total_time = 2 * 1310.72e-6  # s
-            self.slm_sw_total_samples = round(self.slm_sw_total_time * self.sample_rate)
-            self.slm_sw_end_time = 1270.187e-6 + self.slm_sw_total_time / 2  # s
-            self.slm_sw_end_samples = round(self.slm_sw_end_time * self.sample_rate)
-            self.slm_sw_on_time = 2 * 1000e-6 + 310.72e-6  # s
-            self.slm_sw_on_samples = round(self.slm_sw_on_time * self.sample_rate)
-        elif off == 1:
-            self.slm_sw_total_time = 2 * 5310.72e-6  # s
-            self.slm_sw_total_samples = round(self.slm_sw_total_time * self.sample_rate)
-            self.slm_sw_end_time = 5270.187e-6 + self.slm_sw_total_time / 2  # s
-            self.slm_sw_end_samples = round(self.slm_sw_end_time * self.sample_rate)
-            self.slm_sw_on_time = 2 * 5000.0e-6 + 310.72e-6  # s
-            self.slm_sw_on_samples = round(self.slm_sw_on_time * self.sample_rate)
-        elif off == 2:
-            self.slm_sw_total_time = 2 * 10310.72e-6  # s
-            self.slm_sw_total_samples = round(self.slm_sw_total_time * self.sample_rate)
-            self.slm_sw_end_time = 10270.187e-6 + self.slm_sw_total_time / 2  # s
-            self.slm_sw_end_samples = round(self.slm_sw_end_time * self.sample_rate)
-            self.slm_sw_on_time = 2 * 10000.0e-6 + 310.72e-6  # s
-            self.slm_sw_on_samples = round(self.slm_sw_on_time * self.sample_rate)
-        elif off == 3:
-            self.slm_sw_total_time = 2 * 810.72e-6  # s
-            self.slm_sw_total_samples = round(self.slm_sw_total_time * self.sample_rate)
-            self.slm_sw_end_time = 770.133e-6 + self.slm_sw_total_time / 2  # s
-            self.slm_sw_end_samples = round(self.slm_sw_end_time * self.sample_rate)
-            self.slm_sw_on_time = 2 * 499.947e-6 + 310.72e-6  # s
-            self.slm_sw_on_samples = round(self.slm_sw_on_time * self.sample_rate)
-        act_samples = self.digital_ends[0] - self.digital_starts[0]
-        self.cycle_samples = act_samples + self.slm_sw_total_samples + self.interval_samples + self.slm_total_samples + max(self.transfer_samples, self.standby_samples)
-        self.cycle_time = self.cycle_samples / self.sample_rate
-        digital_triggers = np.zeros((4, self.cycle_samples), dtype=np.uint8)
-        if act_samples > 0:
-            digital_triggers[0, :act_samples] = 1
-        digital_triggers[1, act_samples:act_samples + self.trigger_pulse_samples] = 1
-        digital_triggers[1, act_samples + self.slm_sw_total_samples + self.interval_samples:act_samples + self.slm_sw_total_samples + self.interval_samples + self.trigger_pulse_samples] = 1
-        digital_triggers[2, act_samples + self.slm_sw_total_samples + self.interval_samples + self.slm_start_samples:act_samples + self.slm_sw_total_samples + self.interval_samples + self.slm_start_samples + self.trigger_pulse_samples] = 1
-        digital_triggers[3] = digital_triggers[2]
-        digital_triggers = np.tile(digital_triggers, (1, nph))
-        digital_channels = [0, 2, 3, 4]  # 405, SLM, Revealer (line4), Hamamatsu (line5)
-        if rot:
-            digital_triggers, analog_triggers, analog_channels = self.add_polarization_rotation(digital_triggers, nang)
-        else:
-            analog_triggers, analog_channels = self.generate_galvo_triggers(digital_triggers[0])
-        digital_triggers, analog_triggers = self.start_with_ramp(digital_triggers, analog_triggers)
-        return digital_triggers, digital_channels, analog_triggers, analog_channels
+    def nlsim_raw_image(self, protein="rsegfp2"):
+        """SLM trigger times, camera window and period (s) of one raw image."""
+        triggers = []
+        clock = 0.0
+        light_start = self.slm_delay_time + self.slm_start_time  # after a trigger
+        for step, images in self.nlsim_images.items():
+            sequence, pairs = self.nlsim_proteins[protein][step]
+            frame = self.nlsim_light_times[sequence] + self.nlsim_dark_time
+            for _ in range(images):
+                if step == "read":
+                    # keep the camera closed until the off image has ended
+                    clock += max(0.0, self.initial_time - light_start)
+                    camera_on = clock + light_start - self.initial_time
+                triggers.append(clock)
+                clock += self.slm_delay_time + 2 * pairs * frame
+                image_end = clock
+                clock += self.nlsim_gap_time
+            clock += self.nlsim_delays[step]
+        # readout light ends slightly before its last frame does
+        camera_off = image_end - self.nlsim_dark_time + self.slm_start_time
+        # the next raw image waits for the SLM and for the camera transfer
+        return triggers, (camera_on, camera_off), max(clock, camera_off + self.transfer_time)
 
-    def generate_galvo_scan(self, laser_ttl):
-        ttl = np.asarray(laser_ttl).astype(bool)
-        n = ttl.size
-        edges = np.diff(np.concatenate(([0], ttl.astype(np.int8), [0])))
-        on_starts = np.flatnonzero(edges == 1)
-        on_ends = np.flatnonzero(edges == -1)
-        if on_starts.size == 0:
-            self.galvo_lead_samples = 0
-            return None
-        period = int(np.diff(on_starts, append=on_starts[0] + n).min())
-        scan, ramp_samples = self.galvo.build_scan(self.sample_rate, self.galvo_starts, self.galvo_ranges,
-                                                   int(on_ends[0] - on_starts[0]), period)
-        self.galvo_lead_samples = ramp_samples
-        galvo_sequences = np.repeat(scan[:, :1], n, axis=1)
-        for i0 in on_starts:
-            galvo_sequences[:, (np.arange(scan.shape[1]) + i0 - ramp_samples) % n] = scan
-        return galvo_sequences
+    def generate_nlsim_triggers(self, protein="rsegfp2"):
+        """Waveforms of one NL-SIM set for "rsegfp2", "dronpa2" or "skylanns".
 
-    def generate_galvo_triggers(self, laser_ttl):
-        galvo_sequences = self.generate_galvo_scan(laser_ttl)
-        if galvo_sequences is None:
-            return None, None
-        else:
-            return galvo_sequences, [0, 1]
+        Returns
+            digital:  dict of 0/1 arrays, "slm" and "camera". Stack them in the order of
+                      your DAQ lines, for example np.stack([digital["camera"], digital["slm"]])
+            retarder: phase_retards as voltages, shape (2, samples), one column per angle
+            timing:   exposure_time, raw_image_time and total_time in s, and the number of frames
 
-def galvo_positions(start, stop, step):
-    if step == 0:
-        return np.array([start])
-    return np.arange(start, stop, step)
+        The camera line is high for the whole exposure: it rises initial_time before the
+        readout illumination window and falls when that ends.
+        exposure_time, frame_time and slm_total_time are not used.
+        """
+        if protein not in self.nlsim_proteins:
+            raise ValueError(f"protein must be one of {list(self.nlsim_proteins)}")
+        rate = self.sample_rate
+        triggers, camera, period = self.nlsim_raw_image(protein)
+        period_samples = int(np.ceil(period * rate))
+        camera_on, camera_off = (int(np.ceil(t * rate)) for t in camera)
+
+        # first sample of every raw image, and of every retarder voltage
+        starts, switches = [], []
+        start = switch = 0
+        for _ in range(self.nlsim_phase_retards.shape[1]):
+            switches.append(switch)
+            start = max(start, switch + self.phase_settle_samples)
+            for _ in range(self.nlsim_phases):
+                starts.append(start)
+                start += period_samples
+            switch = starts[-1] + camera_off  # readout light has ended
+        total_samples = start + 1  # ends with both lines low
+
+        digital = {name: np.zeros(total_samples, dtype=np.uint8) for name in ("slm", "camera")}
+        for first in starts:
+            for t in triggers:
+                i = first + int(np.ceil(t * rate))
+                digital["slm"][i:i + self.trigger_pulse_samples] = 1
+            digital["camera"][first + camera_on:first + camera_off] = 1
+
+        retarder = np.repeat(self.nlsim_phase_retards, np.diff(switches + [total_samples]), axis=1)
+        timing = {"exposure_time": (camera_off - camera_on) / rate, "raw_image_time": period_samples / rate,
+                  "total_time": total_samples / rate, "frames": len(starts)}
+        return digital, retarder, timing
 
 
 def convert_list(arrays):

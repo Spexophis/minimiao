@@ -1,6 +1,7 @@
 """5-angle x 8-phase SLM patterns and MetroCon text for patterned NL-SIM.
 
-Per raw image the SLM shows four steps, with a delay after each:
+Per raw image the SLM shows four steps. Every image waits for its own trigger, and
+the trigger spacing sets the timing (5 triggers per raw image). There are no delays.
     1. reset 488 nm  uniform dose    off image, then readout image
     2. on    405 nm  activation      sample phase = phi
     3. off   488 nm  off-switching   sample phase = phi + pi
@@ -20,8 +21,8 @@ of p/N would give only 4 distinct phases at the sample, so it is p/(2N) here.
 Run it once. It writes to SVD:
     *.bmp                 80 one-bit images (405 and 488, 5 angles x 8 phases each)
     <STEM>_filelist.txt   image list lines, in slot order
-    <STEM>_ro.txt         running orders, to paste into the .rep file: one pair per
-                          protein (1trig, alltrig) and two for the bead calibration
+    <STEM>_ro.txt         running orders, to paste into the .rep file: one per
+                          protein and two for the bead calibration
 
 With only the +-1 orders of a grating at the sample, the sample pattern has half
 the period of the grating image and moves twice as fast:
@@ -53,7 +54,7 @@ STEM = f"binary_phase_{round(PERIOD)}pixel_nlsim_{len(ANGLES)}a{N_PHASES}p"  # s
 
 # ----------------------------------------------------------- running orders --
 ALL_ON = 0                             # slot of the all-on image
-BASE = 1                               # slot of the first 405 image
+BASE = 10                               # slot of the first 405 image
 PORTS = ("GPO3", "GPO2", "GPO1")
 OPEN = "[s"
 LOOPED = True                          # False writes every frame out explicitly
@@ -62,31 +63,34 @@ LOOPED = True                          # False writes every frame out explicitly
 # Every image is shown as a + and a - frame and both are lit, so a pair gives twice this.
 SEQUENCES = {
     "A": ("48037 1ms 1-bit Lit Pair", 1000, 1310.72),
-    "B": ("48090 5ms 1-bit Lit Pair", 5000, 5310.72),
-    "C": ("48091 10ms 1-bit Lit Pair", 10000, 10310.72),
-    "D": ("48092 20ms 1-bit Lit Pair", 20000, 20310.72),   # no report seen; total inferred
+    "B": ("48038 2ms 1-bit Lit Pair", 2000, 2310.72),
+    "C": ("48090 5ms 1-bit Lit Pair", 5000, 5310.72),
+    "D": ("48091 10ms 1-bit Lit Pair", 10000, 10310.72),
 }
 # GPO value per step: 2=SPO1  4=SPO2  6=SPO1+2  8=SPO3  10=SPO1+3
-GPO = {"reset": 6, "on": 10, "off": 6, "read": 2}      # CHECK "on", the 405 trigger line
+# These lines gate the lasers: SPO1 is high for readout, SPO1+2 for off and reset, and
+# SPO3 alone for the 405.
+GPO = {"reset": 6, "on": 8, "off": 6, "read": 2}
+# An SPO line goes high when the frame starts, not when GPO is read, so the trigger sits
+# on the first frame of each image, as in the running orders already used on this SLM:
+# GPO=6 t(C+,n) (C-,n)
 
-# One set per protein: step -> (sequence, +/- pairs per image).
-# Light per image = 2 x sequence x pairs, so ("A", 2) is 4 ms.
+# One set per protein: step -> (sequence, +/- pairs per image). Match nlsim_proteins
+# in nlsim_trigger_methods.py.
+# Light per image = 2 x sequence x pairs, so ("B", 1) is 4 ms.
 # peak: 488 W/cm2 at the bright fringes that the times assume, for off, read and reset.
 # dose: 488 J/cm2 per off-switching lifetime, (low, high) estimates from the literature.
 # At another power, scale the light time by peak / your peak. Measure the lifetime first.
 PROTEINS = {
-    "rsegfp2":  {"peak": 400, "dose": (0.4, 3.0),       # times assume 0.4; 3 would need off = ("D", 1)
-                 "reset": ("A", 1), "on": ("A", 1), "off": ("A", 3), "read": ("A", 1)},
+    "rsegfp2":  {"peak": 400, "dose": (0.4, 3.0),       # times assume 0.4; 3 would need off = ("D", 2)
+                 "reset": ("A", 1), "on": ("A", 1), "off": ("C", 1), "read": ("A", 1)},
     "dronpa2":  {"peak": 50,  "dose": (0.04, 0.1),      # M159T; long reset, it recovers in the dark
-                 "reset": ("B", 1), "on": ("A", 1), "off": ("A", 4), "read": ("A", 1)},
+                 "reset": ("C", 1), "on": ("A", 1), "off": ("C", 1), "read": ("A", 1)},
     "skylanns": {"peak": 500, "dose": (1.0, 1.0),
-                 "reset": ("A", 2), "on": ("A", 1), "off": ("B", 1), "read": ("A", 2)},
+                 "reset": ("B", 1), "on": ("A", 1), "off": ("C", 1), "read": ("B", 1)},
 }
 BEADS = {"on": ("A", 1), "read": ("A", 1)}              # bead calibration
 RESET = "two_image"                    # "two_image" or "all_on" (slot ALL_ON)
-# Delay after each step, us: 20 to 20000 in steps of 10 (MetroCon wait limits), 0 = none.
-DELAY_US = {"reset": 500, "on": 500, "off": 500, "read": 500}
-DELAY_GPO = 0                          # GPO value during a delay (0 = all lines low)
 
 PI = N_PHASES // 2                     # phase steps that make pi at the sample
 # step -> images shown, each (image block, phase offset); None = the all-on image
@@ -98,16 +102,11 @@ IMAGES = {
 }
 CYCLE = ("reset", "on", "off", "read")
 TAG = f"nlsim_{round(PERIOD)}_pix_{N_PHASES}_phs_{len(ANGLES)}_ang"
-# name -> (settings, steps per angle and phase, trigger)
-#   trigger "raw":  one trigger starts each raw image; the delays set the step timing
-#   trigger "each": every image waits for its own trigger, as in the earlier running
-#                   orders; a delay is then only the minimum gap before the next one
-RUNNING_ORDERS = {}
-for _name, _set in PROTEINS.items():
-    RUNNING_ORDERS[f"{_name}_1trig_{TAG}"] = (_set, CYCLE, "raw")
-    RUNNING_ORDERS[f"{_name}_alltrig_{TAG}"] = (_set, CYCLE, "each")
-RUNNING_ORDERS[f"405_only_{TAG}"] = (BEADS, ("on",), "each")
-RUNNING_ORDERS[f"488_only_{TAG}"] = (BEADS, ("read",), "each")
+# name -> (settings, steps per angle and phase)
+RUNNING_ORDERS = {f"{name}_alltrig_{TAG}": (settings, CYCLE)
+                  for name, settings in PROTEINS.items()}
+RUNNING_ORDERS[f"405_only_{TAG}"] = (BEADS, ("on",))
+RUNNING_ORDERS[f"488_only_{TAG}"] = (BEADS, ("read",))
 # -----------------------------------------------------------------------------
 
 COLORS = ("405", "488")                # block order in the image store
@@ -150,34 +149,31 @@ def image_order():
     return [(c, a, p) for c in COLORS for a in range(N_ANGLES) for p in range(N_PHASES)]
 
 
-def cycle_text(settings, steps, trigger, index):
-    """Frames and delays of one raw image. index(image) gives a slot or variable."""
+def cycle_text(settings, steps, index):
+    """Frames of one raw image. index(image) gives a slot or variable."""
     out = []
-    for i, step in enumerate(steps):
+    for step in steps:
         seq, pairs = settings[step]
         out.append(f"GPO={GPO[step]}")
-        for j, image in enumerate(IMAGES[step]):
-            t = "t" if trigger == "each" or (i == 0 and j == 0) else ""
+        for image in IMAGES[step]:
             n = ALL_ON if image is None else index(image)
-            out.append(t + " ".join([f"({seq}+,{n}) ({seq}-,{n})"] * pairs))
-        if len(steps) > 1 and DELAY_US[step]:
-            out.append(f"GPO={DELAY_GPO} wait({DELAY_US[step]})")
+            out.append("t" + " ".join([f"({seq}+,{n}) ({seq}-,{n})"] * pairs))
     return " ".join(out)
 
 
-def step_time(settings, step):
-    """(light per image, frame time of the step) in us, delay not included."""
+def image_time(settings, step):
+    """(light, trigger to end of the last frame) of one image, us."""
     seq, pairs = settings[step]
     _, light, total = SEQUENCES[seq]
-    return 2 * pairs * light, 2 * pairs * len(IMAGES[step]) * total
+    return 2 * pairs * light, 2 * pairs * total
 
 
 def raw_image_time(settings):
-    """Shortest time from one raw image to the next, us (frames plus delays)."""
-    return sum(step_time(settings, s)[1] + DELAY_US[s] for s in CYCLE)
+    """Shortest time from one raw image to the next, us."""
+    return sum(image_time(settings, s)[1] * len(IMAGES[s]) for s in CYCLE)
 
 
-def running_order(name, settings, steps, trigger, looped=None):
+def running_order(name, settings, steps, looped=None):
     """MetroCon text. The loop exit value is exclusive: that slot is not shown.
 
     The off index wraps from phase 7 back to phase 0 halfway through each angle,
@@ -186,7 +182,7 @@ def running_order(name, settings, steps, trigger, looped=None):
     looped = LOOPED if looped is None else looped
     head = [f'"{name}"', OPEN, " " + " ".join(PORTS)]
     if not looped:
-        body = " ".join(cycle_text(settings, steps, trigger, lambda im: slot(im[0], a, p + im[1]))
+        body = " ".join(cycle_text(settings, steps, lambda im: slot(im[0], a, p + im[1]))
                         for a in range(N_ANGLES) for p in range(N_PHASES))
         return "\n".join(head + [f" <{body} >", "]"])
     # one variable per image track
@@ -197,7 +193,7 @@ def running_order(name, settings, steps, trigger, looped=None):
     else:
         runs = [(0, 0, BLOCK)]
     incs = " ".join(f"{var[t]}+=1" for t in tracks)
-    body = cycle_text(settings, steps, trigger, var.get)
+    body = cycle_text(settings, steps, var.get)
     groups = []
     for a, p, count in runs:
         start = {t: slot(t[0], a, p + t[1]) for t in tracks}
@@ -223,9 +219,6 @@ def check_settings():
             seq, pairs = settings[step]
             if seq not in SEQUENCES or pairs < 1:
                 raise ValueError(f"{name} {step}: unknown sequence or fewer than 1 pair")
-    for step, d in DELAY_US.items():
-        if d and (not 20 <= d <= 20000 or d % 10):
-            raise ValueError(f"delay after {step}: {d} us is not 20-20000 in steps of 10")
     if RESET == "all_on" and BASE <= ALL_ON < BASE + len(COLORS) * BLOCK:
         raise ValueError("ALL_ON lies inside the grating slots")
     if BASE + len(COLORS) * BLOCK > 1024:
@@ -255,14 +248,14 @@ if __name__ == "__main__":
         print(f"{name}, assuming {settings['peak']} W/cm2 peak at 488 nm")
         for step in CYCLE:
             seq, pairs = settings[step]
-            light, _ = step_time(settings, step)
-            text = f"  {step:5s} {seq} x{pairs}  light {light / 1000:4.1f} ms per image"
+            light, busy = image_time(settings, step)
+            text = (f"  {step:5s} {seq} x{pairs}  light {light / 1000:4.1f} ms, "
+                    f"next trigger after {busy / 1000:.3f} ms")
             if step != "on":
                 low, high = (settings["peak"] * light * 1e-6 / d for d in settings["dose"][::-1])
                 text += f", {low:.1f}-{high:.1f} lifetimes"
             print(text)
         t = raw_image_time(settings) / 1000
-        print(f"  raw image {t:.2f} ms (1trig triggers must be further apart), "
-              f"set of {BLOCK} {t * BLOCK / 1000:.2f} s")
+        print(f"  raw image at least {t:.2f} ms, set of {BLOCK} {t * BLOCK / 1000:.2f} s")
     if PERIOD_405 == PERIOD_488 and not any(PHASE_405):
         print("NOTE: 405 is not calibrated; it uses the same grating as 488.")
