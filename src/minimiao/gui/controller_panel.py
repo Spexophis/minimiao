@@ -260,6 +260,8 @@ class ControlPanel(QWidget):
         self.QDoubleSpinBox_ttl_stop_read_561 = cw.DoubleSpinBoxWidget(0, 50, 0.001, 5, 0.032)
         self.QDoubleSpinBox_ttl_start_apd = cw.DoubleSpinBoxWidget(0, 50, 0.001, 5, 0.008)
         self.QDoubleSpinBox_ttl_stop_apd = cw.DoubleSpinBoxWidget(0, 50, 0.001, 5, 0.032)
+        self.QDoubleSpinBox_ttl_start_scmos = cw.DoubleSpinBoxWidget(0, 50, 0.001, 5, 0.008)
+        self.QDoubleSpinBox_ttl_stop_scmos = cw.DoubleSpinBoxWidget(0, 50, 0.001, 5, 0.032)
 
         daq_scroll_layout.addWidget(cw.LabelWidget(str('Sample Rate / KS/s')), 0, 0, 1, 1)
         daq_scroll_layout.addWidget(self.QPushButton_plot_trigger, 0, 1, 1, 1)
@@ -282,6 +284,9 @@ class ControlPanel(QWidget):
         daq_scroll_layout.addWidget(cw.LabelWidget(str('DO#4 - APD')), 0, 7, 1, 1)
         daq_scroll_layout.addWidget(self.QDoubleSpinBox_ttl_start_apd, 1, 7, 1, 1)
         daq_scroll_layout.addWidget(self.QDoubleSpinBox_ttl_stop_apd, 2, 7, 1, 1)
+        # daq_scroll_layout.addWidget(cw.LabelWidget(str('DO#7 - sCMOS')), 0, 8, 1, 1)
+        # daq_scroll_layout.addWidget(self.QDoubleSpinBox_ttl_start_scmos, 1, 8, 1, 1)
+        # daq_scroll_layout.addWidget(self.QDoubleSpinBox_ttl_stop_scmos, 2, 8, 1, 1)
 
         group_layout = QVBoxLayout(group)
         group_layout.addWidget(daq_scroll_area)
