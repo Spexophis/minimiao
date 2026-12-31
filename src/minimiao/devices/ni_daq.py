@@ -48,6 +48,10 @@ class NIDAQ:
                                         "Dev1/port0/line4"]
         self.apd_counter = ("/Dev1/ctr0", "/Dev1/PFI0")  # (counter, input terminal)
         self.pmt_counter = ("/Dev1/ctr1", "/Dev1/PFI3")
+        # Sample clock of the counters: the analog output clock, routed inside the card. The same
+        # clock through the PFI1 -> PFI2 cable can ring; an edge seen twice within ns overflows the
+        # counter memory (-200141).
+        self.counter_clock = "/Dev1/ao/SampleClock"
         self.pmt_analog_input = 0  # index into analog_input_channels
         self.pmt_thread = None
         self.counter_readers = []
@@ -63,6 +67,7 @@ class NIDAQ:
             driver_version = local_system.driver_version
             self.logg.info("DAQmx {0}.{1}.{2}".format(driver_version.major_version, driver_version.minor_version,
                                                       driver_version.update_version))
+            self.logg.info("DAQ card: %s", ", ".join(f"{d.name} {d.product_type}" for d in local_system.devices))
             return local_system.devices
         except Exception as e:
             self.logg.error(f"Error initializing NIDAQ: {e}")
@@ -366,7 +371,7 @@ class NIDAQ:
             c = tsk.ci_channels.add_ci_count_edges_chan(counter=counter, edge=Edge.RISING)
             c.ci_count_edges_term = terminal
             c.ci_data_xfer_mech = DataTransferActiveTransferMode.DMA
-            tsk.timing.cfg_samp_clk_timing(rate=self.sample_rate, source="/Dev1/PFI2",
+            tsk.timing.cfg_samp_clk_timing(rate=self.sample_rate, source=self.counter_clock,
                                            active_edge=Edge.RISING, sample_mode=self.mode,
                                            samps_per_chan=self.photon_counter_length)
             n_buf = self._input_buffer(self.photon_counter_length)
