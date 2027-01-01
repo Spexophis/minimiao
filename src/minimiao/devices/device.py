@@ -70,10 +70,6 @@ class DeviceManager:
         except Exception as e:
             self.logg.error(f"{e}")
         self.logg.info("Finish initiating devices")
-        try:
-            self.gvs = driver("scannermax_galvo").GalvoWaveform(logg=self.logg)
-        except Exception as e:
-            self.logg.error(f"{e}")
 
     def close(self):
         for cam in self.cameras.values():
@@ -111,10 +107,6 @@ class DeviceManager:
             self.logg.error(f"{e}")
         try:
             self.retard.close()
-        except Exception as e:
-            self.logg.error(f"{e}")
-        try:
-            del self.gvs
         except Exception as e:
             self.logg.error(f"{e}")
 

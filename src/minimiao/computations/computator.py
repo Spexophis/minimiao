@@ -17,4 +17,4 @@ class ComputationManager:
         self.config = config
         self.logg = logg or logger.setup_logging()
         self.data_folder = path
-        self.trg = trigger_generator.TriggerSequence(galvo=self.dev.gvs, logg=self.logg)
+        self.trg = trigger_generator.TriggerSequence(logg=self.logg)

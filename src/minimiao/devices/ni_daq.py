@@ -265,11 +265,11 @@ class NIDAQ:
 
     def write_digital_sequences_dev1(self, digital_sequences, indices=None):
         """
-        Hardware-timed digital output on Dev1 (lasers, camera, SLM triggers).
+        Hardware-timed digital output on Dev1 (SLM line3, Revealer line4, Hamamatsu line5).
         indices select entries of self.digital_channels_dev1; clocked from /Dev1/PFI12.
         """
         if indices is None:
-            indices = [2, 3, 4, 5, 6]
+            indices = [0, 1, 2]
         self._write_digital_task("digital_dev1", self.digital_channels_dev1, indices, digital_sequences,
                                  clock_source=self.clock_counter_terminals[0])
 
@@ -354,21 +354,21 @@ class NIDAQ:
 
     def write_analog_sequences_dev1(self, analog_sequences, indices=None):
         """
-        Hardware-timed analog output on Dev1 (galvo x/y on ao0/ao1, phase retarder on ao2/ao3).
+        Hardware-timed analog output on Dev1 (phase retarders on ao2/ao3, 0-5 V).
         indices select entries of self.analog_channels_dev1; clocked from /Dev1/PFI12.
         """
         if indices is None:
-            indices = [0, 1]
-        # go to the first values now, while the lasers are off: the mirror then rests where its first ramp starts
+            indices = [2, 3]
+        # go to the first voltages now, while the lasers are off
         try:
             self._close_task("analog_dev1")  # a task that still holds the outputs would block this
             first = np.atleast_2d(analog_sequences)[:, 0]
             if len(first) == len(indices):
-                self.set_galvo_position([float(v) for v in first], indices)
+                self.set_retarder_phase([float(v) for v in first], indices)
         except Exception as e:
             self.logg.error(f"Error moving the Dev1 analog outputs to the start of the sequence: {e}")
         self._write_analog_task("analog_dev1", self.analog_channels_dev1, indices, analog_sequences,
-                                clock_source=self.clock_counter_terminals[0], v_range=(-10.0, 10.0))
+                                clock_source=self.clock_counter_terminals[0], v_range=(0.0, 5.0))
 
     def write_analog_sequences_dev2(self, analog_sequences, indices=None):
         """
@@ -459,7 +459,7 @@ class NIDAQ:
         digital_sequences_dev1 / digital_channels_dev1: Dev1 DO, indices into digital_channels_dev1.
         digital_sequences_dev2 / digital_channels_dev2: Dev2 DO (DPC LEDs), indices into digital_channels_dev2;
             runs on Dev2's onboard clock at digital_dev2_sample_rate, so its length is independent.
-        analog_sequences_dev1 / analog_channels_dev1: Dev1 AO (galvo, retarder), indices into analog_channels_dev1.
+        analog_sequences_dev1 / analog_channels_dev1: Dev1 AO (phase retarders), indices into analog_channels_dev1.
         analog_sequences_dev2 / analog_channels_dev2: Dev2 AO (piezo), indices into analog_channels_dev2.
         The Dev1 digital and both analog sequences share the counter clock and must have the same number of samples.
         With only digital_sequences_dev2 given, no counter clock is configured.
@@ -518,7 +518,7 @@ class NIDAQ:
         if digital_sequences_dev2 is not None and digital_channels_dev2 is None:
             digital_channels_dev2 = list(range(_n_channels(digital_sequences_dev2)))
         if analog_sequences_dev1 is not None and analog_channels_dev1 is None:
-            analog_channels_dev1 = list(range(_n_channels(analog_sequences_dev1)))
+            analog_channels_dev1 = [2, 3]
         if analog_sequences_dev2 is not None and analog_channels_dev2 is None:
             analog_channels_dev2 = [2]
 
