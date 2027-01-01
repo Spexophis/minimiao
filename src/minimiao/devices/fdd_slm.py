@@ -4,9 +4,34 @@
 
 
 import ctypes as ct
+import re
 import subprocess
 
 from minimiao import logger
+
+# light time per frame of the sequences loaded in MetroCon, s; every image is a lit + and a lit - frame
+SEQUENCE_LIGHT = {"A": 1.0e-3, "B": 2.0e-3, "C": 5.0e-3, "D": 10.0e-3}
+
+
+def parse_order(name):
+    """
+    What a running order shows, from its name: (kind, key).
+        widefield_488_C_10ms, lsim_C_10ms_...       ("widefield" or "lsim", sequence letter)
+        405_only_nlsim_..., 488_only_nlsim_...      ("beads", "A")
+        rsegfp2_alltrig_nlsim_...                   ("nlsim", protein)
+        anything else                               (None, None)
+    All but "nlsim" show one image per trigger.
+    """
+    m = re.match(r"(widefield_488|lsim)_([A-D])_", name)
+    if m:
+        return m.group(1).split("_")[0], m.group(2)
+    if re.match(r"(405|488)_only_nlsim_", name):
+        return "beads", "A"
+    m = re.match(r"([a-z0-9]+)_alltrig_nlsim_", name)
+    if m:
+        return "nlsim", m.group(1)
+    return None, None
+
 
 class Dev(ct.Structure):
     pass
@@ -159,7 +184,15 @@ class QXGA:
             raise RuntimeError('Fail to deactivate')
 
     def get_sequence_parameters(self, slm_seq="10ms_lit_pair"):
-        if "200us_lit_balanced" in slm_seq:
+        kind, key = parse_order(slm_seq)
+        if kind is not None:
+            # NL-SIM sets mix sequences and get their times from TriggerSequence; this is their longest one
+            light = SEQUENCE_LIGHT["C" if kind == "nlsim" else key]
+            self.logg.info(f"{slm_seq}: {light * 1e3:g} ms per frame")
+            t_total = 2 * (light + 310.72e-6)
+            t_on = 2 * light + 310.72e-6
+            t_end = light + 270.187e-6 + t_total / 2
+        elif "200us_lit_balanced" in slm_seq:
             self.logg.info("200us_lit_balanced")
             t_total = 576.533e-6
             t_on = 199.893e-6
@@ -222,7 +255,6 @@ class QXGA:
 """
 Generate SLM run-time sequences for a phase/angle sweep.
 """
-import re
 import textwrap
 
 # ---------------------------------------------------------------- settings --

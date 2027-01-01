@@ -29,7 +29,6 @@ class ControlPanel(QWidget):
     Signal_deck_move_continuous = pyqtSignal(bool, int, float)
     Signal_piezo_move_usb = pyqtSignal(str, float, float, float)
     Signal_piezo_move = pyqtSignal(str, float, float, float)
-    Signal_galvo_positions = pyqtSignal(float, float)
     Signal_set_laser = pyqtSignal(list, bool, float)
     Signal_phase_retard = pyqtSignal(float, float)
     Signal_daq_update = pyqtSignal(int)
@@ -171,7 +170,6 @@ class ControlPanel(QWidget):
         group = cw.GroupWidget()
         mad_deck_scroll_area, mad_deck_scroll_layout = cw.create_scroll_area()
         mcl_piezo_scroll_area, mcl_piezo_scroll_layout = cw.create_scroll_area("G")
-        galvo_scroll_area, galvo_scroll_layout = cw.create_scroll_area()
 
         self.QLCDNumber_deck_position = cw.LCDNumberWidget()
         self.QPushButton_deck_position = cw.PushButtonWidget('Read')
@@ -306,38 +304,11 @@ class ControlPanel(QWidget):
         self.QSpinBox_daq_sample_rate = cw.SpinBoxWidget(100, 1250, 1, 200)
         self.QPushButton_plot_trigger = cw.PushButtonWidget("Plot Triggers")
         self.QPushButton_reset_daq = cw.PushButtonWidget("Reset")
-        self.QDoubleSpinBox_ttl_start_on_405 = cw.DoubleSpinBoxWidget(0, 50, 0.001, 5, 0.008)
-        self.QDoubleSpinBox_ttl_stop_on_405 = cw.DoubleSpinBoxWidget(0, 50, 0.001, 5, 0.032)
-        self.QDoubleSpinBox_ttl_start_off_488 = cw.DoubleSpinBoxWidget(0, 50, 0.001, 5, 0.008)
-        self.QDoubleSpinBox_ttl_stop_off_488 = cw.DoubleSpinBoxWidget(0, 50, 0.001, 5, 0.032)
-        self.QDoubleSpinBox_ttl_start_read_488 = cw.DoubleSpinBoxWidget(0, 50, 0.001, 5, 0.008)
-        self.QDoubleSpinBox_ttl_stop_read_488 = cw.DoubleSpinBoxWidget(0, 50, 0.001, 5, 0.032)
-        self.QDoubleSpinBox_ttl_start_emccd = cw.DoubleSpinBoxWidget(0, 50, 0.001, 5, 0.008)
-        self.QDoubleSpinBox_ttl_stop_emccd = cw.DoubleSpinBoxWidget(0, 50, 0.001, 5, 0.032)
-        self.QDoubleSpinBox_ttl_start_scmos = cw.DoubleSpinBoxWidget(0, 50, 0.001, 5, 0.008)
-        self.QDoubleSpinBox_ttl_stop_scmos = cw.DoubleSpinBoxWidget(0, 50, 0.001, 5, 0.032)
 
         daq_scroll_layout.addWidget(cw.LabelWidget(str('Sample Rate / KS/s')), 0, 0, 1, 1)
         daq_scroll_layout.addWidget(self.QPushButton_reset_daq, 0, 1, 1, 1)
         daq_scroll_layout.addWidget(self.QSpinBox_daq_sample_rate, 1, 0, 1, 1)
         daq_scroll_layout.addWidget(self.QPushButton_plot_trigger, 2, 0, 1, 1)
-        daq_scroll_layout.addWidget(cw.LabelWidget(str('From / s')), 1, 1, 1, 1)
-        daq_scroll_layout.addWidget(cw.LabelWidget(str('To / s')), 2, 1, 1, 1)
-        daq_scroll_layout.addWidget(cw.LabelWidget(str('DO#0 - L405')), 0, 2, 1, 1)
-        daq_scroll_layout.addWidget(self.QDoubleSpinBox_ttl_start_on_405, 1, 2, 1, 1)
-        daq_scroll_layout.addWidget(self.QDoubleSpinBox_ttl_stop_on_405, 2, 2, 1, 1)
-        daq_scroll_layout.addWidget(cw.LabelWidget(str('DO#1 - L488')), 0, 3, 1, 1)
-        daq_scroll_layout.addWidget(self.QDoubleSpinBox_ttl_start_off_488, 1, 3, 1, 1)
-        daq_scroll_layout.addWidget(self.QDoubleSpinBox_ttl_stop_off_488, 2, 3, 1, 1)
-        daq_scroll_layout.addWidget(cw.LabelWidget(str('DO#3 - L488')), 0, 5, 1, 1)
-        daq_scroll_layout.addWidget(self.QDoubleSpinBox_ttl_start_read_488, 1, 5, 1, 1)
-        daq_scroll_layout.addWidget(self.QDoubleSpinBox_ttl_stop_read_488, 2, 5, 1, 1)
-        daq_scroll_layout.addWidget(cw.LabelWidget(str('DO#4 - Revealer')), 0, 6, 1, 1)
-        daq_scroll_layout.addWidget(self.QDoubleSpinBox_ttl_start_emccd, 1, 6, 1, 1)
-        daq_scroll_layout.addWidget(self.QDoubleSpinBox_ttl_stop_emccd, 2, 6, 1, 1)
-        daq_scroll_layout.addWidget(cw.LabelWidget(str('DO#5 - Hamamatsu')), 0, 8, 1, 1)
-        daq_scroll_layout.addWidget(self.QDoubleSpinBox_ttl_start_scmos, 1, 8, 1, 1)
-        daq_scroll_layout.addWidget(self.QDoubleSpinBox_ttl_stop_scmos, 2, 8, 1, 1)
 
         group_layout = QVBoxLayout(group)
         group_layout.addWidget(daq_scroll_area)
@@ -349,19 +320,11 @@ class ControlPanel(QWidget):
         slm_scroll_area, slm_scroll_layout = cw.create_scroll_area("G")
 
         self.QComboBox_slm_sequence = cw.ComboBoxWidget(list_items=[], maxlen=256)
-        self.QSpinBox_sim_angles = cw.SpinBoxWidget(1, 999, 1, 1)
-        self.QSpinBox_sim_phases = cw.SpinBoxWidget(1, 999, 1, 1)
-        self.QRadioButton_pol_rotation = cw.RadioButtonWidget('Polar Rotation')
         self.QDoubleSpinBox_phase_retard_1 = cw.DoubleSpinBoxWidget(0.0, 5.0, 0.01, 3, 1.8)
         self.QDoubleSpinBox_phase_retard_2 = cw.DoubleSpinBoxWidget(0.0, 5.0, 0.01, 3, 1.8)
 
         slm_scroll_layout.addWidget(cw.LabelWidget(str('SLM')), 0, 0, 1, 1)
         slm_scroll_layout.addWidget(self.QComboBox_slm_sequence, 1, 0, 1, 1)
-        slm_scroll_layout.addWidget(cw.LabelWidget(str('Angle')), 0, 1, 1, 1)
-        slm_scroll_layout.addWidget(self.QSpinBox_sim_angles, 0, 2, 1, 1)
-        slm_scroll_layout.addWidget(cw.LabelWidget(str('Phase')), 1, 1, 1, 1)
-        slm_scroll_layout.addWidget(self.QSpinBox_sim_phases, 1, 2, 1, 1)
-        slm_scroll_layout.addWidget(self.QRadioButton_pol_rotation, 1, 3, 1, 1)
         slm_scroll_layout.addWidget(cw.LabelWidget(str('Phase Retarder')), 0, 4, 1, 1)
         slm_scroll_layout.addWidget(self.QDoubleSpinBox_phase_retard_1, 1, 4, 1, 1)
         slm_scroll_layout.addWidget(self.QDoubleSpinBox_phase_retard_2, 1, 5, 1, 1)
@@ -384,7 +347,7 @@ class ControlPanel(QWidget):
         self.QComboBox_profile_axis = cw.ComboBoxWidget(list_items=["X", "Y"])
         self.QPushButton_plot_profile = cw.PushButtonWidget("Plot Profile")
         self.QPushButton_add_profile = cw.PushButtonWidget("Add Profile")
-        self.QPushButton_save_live_timing_presets = cw.PushButtonWidget("Save Live TTLs")
+        self.QPushButton_save_live_timing_presets = cw.PushButtonWidget("Save Live Preset")
         self.QComboBox_acquisition_modes = cw.ComboBoxWidget(list_items=["2D_WideField", "3D_WideField",
                                                                          "2D_SIM", "3D_SIM",
                                                                          "2D_NLSIM",
@@ -396,7 +359,7 @@ class ControlPanel(QWidget):
         self.QSpinBox_acquisition_number = cw.SpinBoxWidget(1, 999, 1, 1)
         self.QSpinBox_acquisition_interval = cw.DoubleSpinBoxWidget(0, 2000, 1, 2, 1)
         self.QPushButton_acquire = cw.PushButtonWidget('Acquire', checkable=True)
-        self.QPushButton_save_acquisition_timing_presets = cw.PushButtonWidget("Save Acq TTLs")
+        self.QPushButton_save_acquisition_timing_presets = cw.PushButtonWidget("Save Acq Preset")
 
         acq_scroll_layout.addWidget(cw.LabelWidget(str('Camera')), 0, 0, 1, 1)
         acq_scroll_layout.addWidget(self.QComboBox_imaging_camera_selection, 1, 0, 1, 1)
@@ -441,8 +404,6 @@ class ControlPanel(QWidget):
         self.QDoubleSpinBox_stage_x_usb.valueChanged.connect(self.set_piezo_x_usb)
         self.QDoubleSpinBox_stage_y_usb.valueChanged.connect(self.set_piezo_y_usb)
         self.QDoubleSpinBox_stage_z_usb.valueChanged.connect(self.set_piezo_z_usb)
-        self.QDoubleSpinBox_galvo_x.valueChanged.connect(self.set_galvo_x)
-        self.QDoubleSpinBox_galvo_y.valueChanged.connect(self.set_galvo_y)
         self.QPushButton_laser_488_0.clicked.connect(self.set_laser_488_0)
         self.QPushButton_laser_488_1.clicked.connect(self.set_laser_488_1)
         self.QPushButton_laser_405.clicked.connect(self.set_laser_405)
@@ -639,21 +600,6 @@ class ControlPanel(QWidget):
     def display_piezo_position_z(self, ps):
         self.QLCDNumber_piezo_position_z.display(ps)
 
-    @pyqtSlot(float)
-    def set_galvo_x(self, pos_x: float):
-        pos_y = self.QDoubleSpinBox_galvo_y.value()
-        self.Signal_galvo_positions.emit(pos_x, pos_y)
-
-    @pyqtSlot(float)
-    def set_galvo_y(self, pos_y: float):
-        pos_x = self.QDoubleSpinBox_galvo_x.value()
-        self.Signal_galvo_positions.emit(pos_x, pos_y)
-
-    def get_galvo_scans(self):
-        return ([self.QDoubleSpinBox_galvo_x.value(), self.QDoubleSpinBox_galvo_y.value()],
-                [self.QDoubleSpinBox_galvo_range_x.value(), self.QDoubleSpinBox_galvo_range_y.value()],
-                [self.QDoubleSpinBox_galvo_step_x.value(), self.QDoubleSpinBox_galvo_step_y.value()])
-
     @pyqtSlot(bool)
     def set_laser_405(self, checked: bool):
         power = self.QDoubleSpinBox_laserpower_405.value()
@@ -708,28 +654,12 @@ class ControlPanel(QWidget):
     def reset_daq(self):
         self.Signal_daq_reset.emit()
 
-    def get_digital_parameters(self):
-        digital_starts = [self.QDoubleSpinBox_ttl_start_on_405.value(),
-                          self.QDoubleSpinBox_ttl_start_off_488.value(),
-                          self.QDoubleSpinBox_ttl_start_read_488.value(),
-                          self.QDoubleSpinBox_ttl_start_emccd.value(),
-                          self.QDoubleSpinBox_ttl_start_scmos.value()]
-        digital_ends = [self.QDoubleSpinBox_ttl_stop_on_405.value(),
-                        self.QDoubleSpinBox_ttl_stop_off_488.value(),
-                        self.QDoubleSpinBox_ttl_stop_read_488.value(),
-                        self.QDoubleSpinBox_ttl_stop_emccd.value(),
-                        self.QDoubleSpinBox_ttl_stop_scmos.value()]
-        return digital_starts, digital_ends
-
     @pyqtSlot()
     def plot_trigger_sequence(self):
         self.Signal_plot_trigger.emit()
 
     def get_acquisition_interval(self):
         return self.QSpinBox_acquisition_interval.value()
-
-    def get_sim_parameters(self):
-        return self.QSpinBox_sim_angles.value(), self.QSpinBox_sim_phases.value(), self.QRadioButton_pol_rotation.isChecked()
 
     @pyqtSlot()
     def run_focus_finding(self):
@@ -830,17 +760,7 @@ class ControlPanel(QWidget):
                 "QDoubleSpinBox_step_z": self.QDoubleSpinBox_step_z.value(),
                 "QDoubleSpinBox_range_x": self.QDoubleSpinBox_range_x.value(),
                 "QDoubleSpinBox_range_y": self.QDoubleSpinBox_range_y.value(),
-                "QDoubleSpinBox_range_z": self.QDoubleSpinBox_range_z.value(),
-                "QDoubleSpinBox_ttl_start_on_405": self.QDoubleSpinBox_ttl_start_on_405.value(),
-                "QDoubleSpinBox_ttl_stop_on_405": self.QDoubleSpinBox_ttl_stop_on_405.value(),
-                "QDoubleSpinBox_ttl_start_off_488": self.QDoubleSpinBox_ttl_start_off_488.value(),
-                "QDoubleSpinBox_ttl_stop_off_488": self.QDoubleSpinBox_ttl_stop_off_488.value(),
-                "QDoubleSpinBox_ttl_start_read_488": self.QDoubleSpinBox_ttl_start_read_488.value(),
-                "QDoubleSpinBox_ttl_stop_read_488": self.QDoubleSpinBox_ttl_stop_read_488.value(),
-                "QDoubleSpinBox_ttl_start_emccd": self.QDoubleSpinBox_ttl_start_emccd.value(),
-                "QDoubleSpinBox_ttl_stop_emccd": self.QDoubleSpinBox_ttl_stop_emccd.value(),
-                "QDoubleSpinBox_ttl_start_scmos": self.QDoubleSpinBox_ttl_start_scmos.value(),
-                "QDoubleSpinBox_ttl_stop_scmos": self.QDoubleSpinBox_ttl_stop_scmos.value()
+                "QDoubleSpinBox_range_z": self.QDoubleSpinBox_range_z.value()
             }
             with open(self.config["Digital Timing Presets"], 'w') as f:
                 json.dump(self.digital_timing_presets, f, indent=4)

@@ -20,6 +20,11 @@ except ImportError as e:
     from minimiao import run_threads, logger
 
 try:
+    from .devices.fdd_slm import parse_order
+except ImportError as e:
+    from minimiao.devices.fdd_slm import parse_order
+
+try:
     from .utilities import image_processor as ipr
 except ImportError as e:
     from minimiao.utilities import image_processor as ipr
@@ -76,8 +81,6 @@ class CommandExecutor(QObject):
         self.ctrl_panel.Signal_focus_finding.connect(self.run_focus_finding)
         self.sig_auto_focus.connect(self.ctrl_panel.QDoubleSpinBox_stage_z_usb.setValue)
         # self.ctrl_panel.Signal_focus_locking.connect(self.run_focus_locking)
-        # ScannerMax Galvo
-        self.ctrl_panel.Signal_galvo_positions.connect(self.set_galvo_positions)
         # Cobolt Lasers
         self.ctrl_panel.Signal_set_laser.connect(self.set_laser)
         # phase
@@ -320,17 +323,6 @@ class CommandExecutor(QObject):
         return_time, line_time = self.ctrl_panel.get_piezo_scan_time()
         self.trg.update_piezo_scan_parameters(axis_lengths, step_sizes, positions, return_time, line_time)
 
-    def update_galvo_scanning(self):
-        origins, ranges, steps = self.ctrl_panel.get_galvo_scans()
-        self.trg.update_galvo_scan_parameters(origins=origins, ranges=ranges, steps=steps)
-
-    @pyqtSlot(float, float)
-    def set_galvo_positions(self, value_x: float, value_y: float):
-        try:
-            self.devs.daq.set_galvo_position([value_x, value_y])
-        except Exception as e:
-            self.logg.error(f"Galvo Error: {e}")
-
     @pyqtSlot(list, bool, float)
     def set_laser(self, laser: list, sw: bool, pw: float):
         if sw:
@@ -394,15 +386,48 @@ class CommandExecutor(QObject):
             except Exception as e:
                 self.logg.error(f"Camera Error ({ch}): {e}")
 
-    def set_camera_timing(self, exposure, **kwargs):
-        """All active cameras get the same exposure; the trigger cycle has to fit the slowest of them."""
+    def set_camera_timing(self, **kwargs):
+        """The trigger cycle has to fit the slowest active camera. Set this before generating the triggers."""
         cams = self.active_cams.values()
-        for cam in cams:
-            cam.t_exposure = exposure
         self.trg.update_camera_parameters(initial_time=max(cam.t_clean for cam in cams),
-                                          exposure_time=exposure,
                                           standby_time=max(cam.t_readout for cam in cams),
                                           frame_rate=min(cam.fps for cam in cams), **kwargs)
+
+    def set_camera_exposure(self):
+        """All active cameras get the exposure of the generated triggers, which covers the light of one image."""
+        for cam in self.active_cams.values():
+            cam.t_exposure = self.trg.exposure_time
+
+    def select_slm_order(self):
+        self.slm_seq = self.ctrl_panel.get_slm_sequence()
+        slm_total, slm_end, slm_on = self.devs.slm.select_order(self.devs.slm.ord_dict[self.slm_seq])
+        self.trg.update_slm_parameters(total_time=slm_total, on_time=slm_on, end_time=slm_end)
+
+    def check_single_image_order(self):
+        """Widefield and the calibration tasks take one frame per SLM trigger."""
+        if parse_order(self.slm_seq)[0] == "nlsim":
+            raise ValueError(f"{self.slm_seq} needs 5 triggers per frame: select a running order with one image per "
+                             f"trigger, such as widefield_488")
+
+    def generate_triggers(self, mode, images=1):
+        """Dev1 triggers for a "Widefield", "SIM" or "NLSIM" run with the selected running order."""
+        kind, key = parse_order(self.slm_seq)
+        if mode == "Widefield":
+            self.check_single_image_order()
+            if key is not None:
+                return self.trg.generate_widefield_triggers(key, images)
+            dtr, chs = self.trg.generate_digital_triggers()  # an order without a sequence letter in its name
+            self.trg.frames = images
+            return np.tile(dtr, images), chs, None, None
+        if mode == "SIM":
+            if kind != "lsim":
+                raise ValueError(f"SIM needs an lsim running order, not {self.slm_seq}")
+            return self.trg.generate_sim_triggers(key)
+        if mode == "NLSIM":
+            if kind != "nlsim":
+                raise ValueError(f"NLSIM needs an alltrig_nlsim running order, not {self.slm_seq}")
+            return self.trg.generate_nlsim_triggers(key)
+        raise ValueError(f"Invalid mode: {mode}")
 
     @pyqtSlot(int)
     def update_daq_sample_rate(self, sr: int):
@@ -413,16 +438,10 @@ class CommandExecutor(QObject):
     def reset_daq_channels(self):
         self.devs.daq.stop_triggers()
 
-    def update_digital_triggers(self):
-        digital_starts, digital_ends = self.ctrl_panel.get_digital_parameters()
-        self.trg.update_digital_parameters(digital_starts, digital_ends)
-
     def update_trigger_parameters(self):
         """Ensure that the camera acquisition is fully set up before executing this function."""
         try:
-            self.update_digital_triggers()
             self.update_piezo_scanning()
-            self.update_galvo_scanning()
             self.logg.info(f"Trigger Updated")
         except Exception as e:
             self.logg.error(f"Trigger Error: {e}")
@@ -475,38 +494,18 @@ class CommandExecutor(QObject):
         self.update_trigger_parameters()
         self.lasers = self.ctrl_panel.get_lasers()
         self.set_lasers(self.lasers)
-        self.slm_seq = self.ctrl_panel.get_slm_sequence()
-        slm_total, slm_end, slm_on = self.devs.slm.select_order(self.devs.slm.ord_dict[self.slm_seq])
-        self.trg.update_slm_parameters(total_time=slm_total, on_time=slm_on, end_time=slm_end)
-        ang, phs, rot = self.ctrl_panel.get_sim_parameters()
+        self.select_slm_order()
         self.set_camera_roi()
         interval_t, transfer_t = self.ctrl_panel.get_camera_times()
-        self.set_camera_timing(slm_on + 5e-6, interval_time=interval_t, transfer_time=transfer_t)
-        if vd_mod == "Widefield":
-            dtr, chs, atr, ach = self.trg.generate_digital_triggers(self.lasers, 0)
-        elif vd_mod == "SIM":
-            dtr, chs, atr, ach = self.trg.generate_sim_triggers(1, phs, False)
-        elif vd_mod == "NLSIM":
-            if "2msoff" in self.slm_seq:
-                dtr, chs, atr, ach = self.trg.generate_nlsim_triggers(1, phs, 0, False)
-            elif "10msoff" in self.slm_seq:
-                dtr, chs, atr, ach = self.trg.generate_nlsim_triggers(1, phs, 1, False)
-            elif "20msoff" in self.slm_seq:
-                dtr, chs, atr, ach = self.trg.generate_nlsim_triggers(1, phs, 2, False)
-            elif "1msoff" in self.slm_seq:
-                dtr, chs, atr, ach = self.trg.generate_nlsim_triggers(1, phs, 3, False)
-            else:
-                raise Exception(f"Invalid SLM sequence: {self.slm_seq}")
-        else:
-            raise Exception(f"Invalid Live Mode")
+        self.set_camera_timing(interval_time=interval_t, transfer_time=transfer_t)
+        dtr, chs, atr, ach = self.generate_triggers(vd_mod)
+        self.set_camera_exposure()
         self.prepare_camera()
         self.ctrl_panel.display_emccd_timings(exposure_time=self.trg.exposure_time, kinetic_time=self.trg.cycle_time)
         self.devs.daq.write_triggers(digital_sequences_dev1=dtr, digital_channels_dev1=chs,
                                      analog_sequences_dev1=atr, analog_channels_dev1=ach,
                                      finite=False, trg=False)
-        self.viewer.plot_trace(dtr[0])
-        for i in range(dtr.shape[0] - 1):
-            self.viewer.plot_trace(dtr[i + 1] + i * 1.1 + 1.1, overlay=True)
+        self.plot_digital(dtr)
 
     @pyqtSlot(bool, str)
     def video(self, sw: bool, md: str):
@@ -574,16 +573,17 @@ class CommandExecutor(QObject):
     def plot_add(self):
         self._plot_profiles(overlay=True)
 
+    def plot_digital(self, dtr):
+        for i, row in enumerate(dtr):
+            self.viewer.plot_trace(row + i * 1.1, overlay=i > 0)
+
     @pyqtSlot()
     def plot_trigger(self):
         try:
-            self.slm_seq = self.ctrl_panel.get_slm_sequence()
-            _, _, _ = self.devs.slm.select_order(self.devs.slm.ord_dict[self.slm_seq])
+            self.select_slm_order()
             self.update_trigger_parameters()
-            dtr, dch, atr, ach = self.trg.generate_digital_triggers(self.lasers, 0, self.slm_seq)
-            self.viewer.plot_trace(dtr[0])
-            for i in range(dtr.shape[0] - 1):
-                self.viewer.plot(dtr[i + 1] + i + 1)
+            dtr, _, _, _ = self.generate_triggers(self.ctrl_panel.QComboBox_live_modes.currentText())
+            self.plot_digital(dtr)
         except Exception as e:
             self.logg.error(f"Error plotting digital triggers: {e}")
 
@@ -751,8 +751,8 @@ class CommandExecutor(QObject):
                 self.logg.info(f"Folder already exists: {folder_name}")
             try:
                 if "SIM" in acq_mod:
-                    ang, phs = self.prepare_sim_acquisition(acq_mod)
-                    self.start_sim_acquisition(folder_name, fn, acq_num, ang, phs)
+                    frames = self.prepare_sim_acquisition(acq_mod)
+                    self.start_sim_acquisition(folder_name, fn, frames)
                 else:
                     pn = self.prepare_acquisition(acq_mod, acq_num)
                     self.start_acquisition(folder_name, fn, pn)
@@ -772,46 +772,29 @@ class CommandExecutor(QObject):
         self.update_trigger_parameters()
         self.lasers = self.ctrl_panel.get_lasers()
         self.set_lasers(self.lasers)
-        self.slm_seq = self.ctrl_panel.get_slm_sequence()
-        slm_total, slm_end, slm_on = self.devs.slm.select_order(self.devs.slm.ord_dict[self.slm_seq])
-        self.trg.update_slm_parameters(total_time=slm_total, on_time=slm_on, end_time=slm_end)
+        self.select_slm_order()
         self.set_camera_roi()
         interval_t, transfer_t = self.ctrl_panel.get_camera_times()
-        self.set_camera_timing(slm_on + 5e-6, interval_time=interval_t, transfer_time=transfer_t)
-        if aqm == "2D_WideField":
-            dtr, chs, atr, ach = self.trg.generate_digital_triggers(self.lasers, 0)
-            self.devs.daq.write_triggers(digital_sequences_dev1=np.tile(dtr, aqn), digital_channels_dev1=chs,
-                                         analog_sequences_dev1=None if atr is None else np.tile(atr, aqn), analog_channels_dev1=ach,
-                                         finite=False, trg=False)
+        self.set_camera_timing(interval_time=interval_t, transfer_time=transfer_t)
+        ptr, pchs, timelapse = None, None, aqm.endswith("_Timelapse")
+        if aqm in ("2D_WideField", "2D_WideField_Timelapse"):
+            dtr, chs, atr, ach = self.generate_triggers("Widefield", images=aqn)
             pos = aqn
-        elif aqm == "3D_WideField":
-            dtr, dchs, atr, achs, ptr, pchs, pos = self.trg.generate_widefield_scan(aqn)
+        elif aqm in ("3D_WideField", "3D_WideField_Timelapse"):
+            self.check_single_image_order()
+            dtr, chs, ptr, pchs, pos = self.trg.generate_widefield_scan(aqn)
+            atr, ach = None, None  # the phase retarders stay as set in the panel
             self.devs.daq.set_piezo_position([self.trg.piezo_scan_positions[2][0]], [2])
-            self.devs.daq.write_triggers(digital_sequences_dev1=dtr, digital_channels_dev1=dchs,
-                                         analog_sequences_dev1=atr, analog_channels_dev1=achs,
-                                         analog_sequences_dev2=ptr, analog_channels_dev2=pchs,
-                                         finite=False, trg=False)
-            pos = pos * aqn
-        elif aqm == "2D_WideField_Timelapse":
-            dtr, chs, atr, ach = self.trg.generate_digital_triggers(self.lasers, 0)
-            rt = self.ctrl_panel.get_acquisition_interval()
-            self.devs.daq.set_trigger_counter(delay=rt)
-            self.devs.daq.write_triggers(digital_sequences_dev1=np.tile(dtr, aqn), digital_channels_dev1=chs,
-                                         analog_sequences_dev1=None if atr is None else np.tile(atr, aqn), analog_channels_dev1=ach,
-                                         finite=False, trg=True)
-            pos = aqn
-        elif aqm == "3D_WideField_Timelapse":
-            dtr, dchs, atr, achs, ptr, pchs, pos = self.trg.generate_widefield_scan(aqn)
-            self.devs.daq.set_piezo_position([self.trg.piezo_scan_positions[2][0]], [2])
-            rt = self.ctrl_panel.get_acquisition_interval()
-            self.devs.daq.set_trigger_counter(delay=rt)
-            self.devs.daq.write_triggers(digital_sequences_dev1=dtr, digital_channels_dev1=dchs,
-                                         analog_sequences_dev1=atr, analog_channels_dev1=achs,
-                                         analog_sequences_dev2=ptr, analog_channels_dev2=pchs,
-                                         finite=False, trg=True)
             pos = pos * aqn
         else:
             raise Exception(f"Invalid Acquisition Mode")
+        if timelapse:
+            self.devs.daq.set_trigger_counter(delay=self.ctrl_panel.get_acquisition_interval())
+        self.devs.daq.write_triggers(digital_sequences_dev1=dtr, digital_channels_dev1=chs,
+                                     analog_sequences_dev1=atr, analog_channels_dev1=ach,
+                                     analog_sequences_dev2=ptr, analog_channels_dev2=pchs,
+                                     finite=False, trg=timelapse)
+        self.set_camera_exposure()
         self.prepare_camera()
         self.ctrl_panel.display_emccd_timings(exposure_time=self.trg.exposure_time, kinetic_time=self.trg.cycle_time)
         return pos
@@ -840,67 +823,23 @@ class CommandExecutor(QObject):
         self.update_trigger_parameters()
         self.lasers = self.ctrl_panel.get_lasers()
         self.set_lasers(self.lasers)
-        self.slm_seq = self.ctrl_panel.get_slm_sequence()
-        slm_total, slm_end, slm_on = self.devs.slm.select_order(self.devs.slm.ord_dict[self.slm_seq])
-        self.trg.update_slm_parameters(total_time=slm_total, on_time=slm_on, end_time=slm_end)
-        ang, phs, rot = self.ctrl_panel.get_sim_parameters()
+        self.select_slm_order()
         self.set_camera_roi()
         interval_t, transfer_t = self.ctrl_panel.get_camera_times()
-        self.set_camera_timing(slm_on + 5e-6, interval_time=interval_t, transfer_time=transfer_t)
-        if aqm == "2D_SIM":
-            dtr, chs, atr, ach = self.trg.generate_sim_triggers(ang, phs, rot)
-            self.devs.daq.write_triggers(digital_sequences_dev1=dtr, digital_channels_dev1=chs,
-                                         analog_sequences_dev1=atr, analog_channels_dev1=ach,
-                                         finite=True, trg=False)
-        elif aqm == "2D_NLSIM":
-            if "2msoff" in self.slm_seq:
-                dtr, chs, atr, ach = self.trg.generate_nlsim_triggers(ang, phs, 0, True)
-            elif "10msoff" in self.slm_seq:
-                dtr, chs, atr, ach = self.trg.generate_nlsim_triggers(ang, phs, 1, True)
-            elif "20msoff" in self.slm_seq:
-                dtr, chs, atr, ach = self.trg.generate_nlsim_triggers(ang, phs, 2, True)
-            elif "1msoff" in self.slm_seq:
-                dtr, chs, atr, ach = self.trg.generate_nlsim_triggers(ang, phs, 3, True)
-            else:
-                raise Exception(f"Invalid SLM sequence: {self.slm_seq}")
-            self.devs.daq.write_triggers(digital_sequences_dev1=dtr, digital_channels_dev1=chs,
-                                         analog_sequences_dev1=atr, analog_channels_dev1=ach,
-                                         finite=True, trg=False)
-        # elif aqm == "2D_SIM_Timelapse":
-        #     dtr, chs = self.trg.generate_sim_triggers(1, phs, False)
-        #     rt = self.ctrl_panel.get_acquisition_interval()
-        #     self.devs.daq.set_trigger_counter(delay=rt)
-        #     self.devs.daq.write_triggers(digital_sequences=dtr, digital_channels=chs,
-        #                                  finite=False, trg=True)
-        # elif aqm == "2D_NLSIM_Timelapse":
-        #     dtr, chs = self.trg.generate_nlsim_triggers(1, phs, False)
-        #     rt = self.ctrl_panel.get_acquisition_interval()
-        #     self.devs.daq.set_trigger_counter(delay=rt)
-        #     self.devs.daq.write_triggers(digital_sequences=dtr, digital_channels=chs,
-        #                                  finite=False, trg=True)
-        # elif aqm == "3D_SIM":
-        #     dtr, dchs, ptr, pchs, pos = self.trg.generate_sim_scan(1, phs, False)
-        #     self.devs.daq.set_piezo_position([ptr[0]], [2])
-        #     self.devs.daq.write_triggers(digital_sequences=dtr, digital_channels=dchs,
-        #                                  analog_sequences=ptr, analog_channels=pchs,
-        #                                  finite=False, trg=False)
-        # elif aqm == "3D_SIM_Timelapse":
-        #     dtr, dchs, ptr, pchs, pos = self.trg.generate_sim_scan(1, phs, False)
-        #     self.devs.daq.set_piezo_position([ptr[0]], [2])
-        #     rt = self.ctrl_panel.get_acquisition_interval()
-        #     self.devs.daq.set_trigger_counter(delay=rt)
-        #     self.devs.daq.write_triggers(digital_sequences=dtr, digital_channels=dchs,
-        #                                  analog_sequences=ptr, analog_channels=pchs,
-        #                                  finite=False, trg=True)
-        else:
-            raise Exception(f"Invalid Acquisition Mode")
+        self.set_camera_timing(interval_time=interval_t, transfer_time=transfer_t)
+        if aqm not in ("2D_SIM", "2D_NLSIM"):
+            raise Exception(f"{aqm} is not available yet")
+        dtr, chs, atr, ach = self.generate_triggers(aqm.split("_")[1])
+        self.devs.daq.write_triggers(digital_sequences_dev1=dtr, digital_channels_dev1=chs,
+                                     analog_sequences_dev1=atr, analog_channels_dev1=ach,
+                                     finite=True, trg=False)
+        self.set_camera_exposure()
         self.prepare_camera()
         self.ctrl_panel.display_emccd_timings(exposure_time=self.trg.exposure_time, kinetic_time=self.trg.cycle_time)
-        return ang, phs
+        return self.trg.frames
 
-    def start_sim_acquisition(self, fdn: str, labl: str, aqn: int, ang: int, phs: int):
+    def start_sim_acquisition(self, fdn: str, labl: str, acq_num: int):
         try:
-            acq_num = ang * phs
             self.devs.slm.activate()
             self.start_cameras_acquisition(n=acq_num, fd=fdn, fn=labl)
             self._sim_stop.clear()
@@ -949,17 +888,15 @@ class CommandExecutor(QObject):
         self.update_trigger_parameters()
         self.lasers = self.ctrl_panel.get_lasers()
         self.set_lasers(self.lasers)
-        self.slm_seq = self.ctrl_panel.get_slm_sequence()
-        slm_total, slm_end, slm_on = self.devs.slm.select_order(self.devs.slm.ord_dict[self.slm_seq])
-        self.trg.update_slm_parameters(total_time=slm_total, on_time=slm_on, end_time=slm_end)
+        self.select_slm_order()
         self.set_camera_roi()
         interval_t, transfer_t = self.ctrl_panel.get_camera_times()
-        self.set_camera_timing(slm_on + 5e-6, interval_time=interval_t, transfer_time=transfer_t)
-        dtr, chs, atr, ach = self.trg.generate_digital_triggers(self.lasers, 0)
+        self.set_camera_timing(interval_time=interval_t, transfer_time=transfer_t)
+        self.check_single_image_order()
+        dtr, chs = self.trg.generate_digital_triggers()
+        self.set_camera_exposure()
         self.prepare_camera()
-        self.devs.daq.write_triggers(digital_sequences_dev1=dtr, digital_channels_dev1=chs,
-                                     analog_sequences_dev1=atr, analog_channels_dev1=ach,
-                                     finite=single, trg=False)
+        self.devs.daq.write_triggers(digital_sequences_dev1=dtr, digital_channels_dev1=chs, finite=single, trg=False)
 
     def _start_task(self, name, task):
         """Run a single-camera task in the worker thread, behind the "please wait" dialog."""
@@ -1098,6 +1035,7 @@ class CommandExecutor(QObject):
             self.devs.slm.activate()
             time.sleep(0.02)
             self.logg.info("Resolft Calibration start")
+            self.logg.warning(f"The DAQ no longer pulses the 405: it is only on if {self.slm_seq} shows a 405 image")
             self.vw.dialog_text.setText(f"Laser 405")
             try:
                 self.devs.laser.set_modulation_mode(["488_1"], pw_488)
@@ -1194,7 +1132,8 @@ class CommandExecutor(QObject):
 
     @pyqtSlot()
     def run_rsfps_unmixing(self):
-        self._start_task("rsFPs Unmixing", self.rsfps_unmixing)
+        # rsfps_unmixing_iteration() changes the length of a 405 pulse from the DAQ, and the SLM gates the 405 now
+        self.logg.error("rsFPs Unmixing is not available: it needs a 405 pulse of variable length from the DAQ")
 
     @pyqtSlot(int)
     def set_dm_current(self, i: int):

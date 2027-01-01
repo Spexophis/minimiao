@@ -54,7 +54,7 @@ STEM = f"binary_phase_{round(PERIOD)}pixel_nlsim_{len(ANGLES)}a{N_PHASES}p"  # s
 
 # ----------------------------------------------------------- running orders --
 ALL_ON = 0                             # slot of the all-on image
-BASE = 10                               # slot of the first 405 image
+BASE = 10                              # slot of the first 405 image (1-9 = linear SIM)
 PORTS = ("GPO3", "GPO2", "GPO1")
 OPEN = "[s"
 LOOPED = True                          # False writes every frame out explicitly
@@ -76,7 +76,7 @@ GPO = {"reset": 6, "on": 8, "off": 6, "read": 2}
 # GPO=6 t(C+,n) (C-,n)
 
 # One set per protein: step -> (sequence, +/- pairs per image). Match nlsim_proteins
-# in nlsim_trigger_methods.py.
+# in trigger_generator.py.
 # Light per image = 2 x sequence x pairs, so ("B", 1) is 4 ms.
 # peak: 488 W/cm2 at the bright fringes that the times assume, for off, read and reset.
 # dose: 488 J/cm2 per off-switching lifetime, (low, high) estimates from the literature.

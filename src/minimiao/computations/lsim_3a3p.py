@@ -27,7 +27,7 @@ N_PHASES = 3                           # evenly spaced over 360 deg at the sampl
 STEM = f"binary_phase_{round(PERIOD)}pixel_lsim_{len(ANGLES)}a{N_PHASES}p"  # start of every file name
 
 # ----------------------------------------------------------- running orders --
-BASE = 1                              # slot of the first image (0 = all-on, 1-80 = NL-SIM)
+BASE = 1                               # slot of the first image (0 = all-on, 10-89 = NL-SIM)
 GPO = 2                                # SPO1, the 488 readout line
 # Sequences as loaded in MetroCon: letter -> light (ms) of ONE frame.
 # Every image is shown as a + and a - frame and both are lit, so an image gets twice this.
